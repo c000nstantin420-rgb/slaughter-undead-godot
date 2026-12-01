@@ -1,5 +1,6 @@
 extends CanvasLayer
-## HUD: health, wave, kills, weapon + ammo, banners. Mirrors the canvas HUD.
+## HUD in the canvas style: dark pills on a thin top bar, green health bar,
+## wave / body / kill counters, weapon + grenade pills, centre banner.
 
 var hp_bar: ColorRect
 var hp_bar_bg: ColorRect
@@ -16,6 +17,7 @@ var banner_timer := 0.0
 var fps_text: Label
 var stick_move: Control
 var stick_aim: Control
+var grenade_text: Label
 
 
 func _ready() -> void:
@@ -25,43 +27,72 @@ func _ready() -> void:
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(root)
 
-	# health
+	# top hairline with the green tick from the canvas HUD
+	var bar := ColorRect.new()
+	bar.color = Color(0.35, 0.35, 0.42, 0.55)
+	bar.position = Vector2(0, 10)
+	bar.size = Vector2(780, 1)
+	root.add_child(bar)
+	var tick := ColorRect.new()
+	tick.color = Color("#30d158")
+	tick.position = Vector2(14, 4)
+	tick.size = Vector2(3, 13)
+	root.add_child(tick)
+
+	# HP pill
+	var hp_pill := _pill(root, Vector2(24, 18), Vector2(206, 34))
+	var hp_label := _label(hp_pill, Vector2(12, 8), 12, Color(0.62, 0.62, 0.68))
+	hp_label.text = "HP"
 	hp_bar_bg = ColorRect.new()
-	hp_bar_bg.color = Color(0.12, 0.05, 0.06, 0.9)
-	hp_bar_bg.position = Vector2(18, 18)
-	hp_bar_bg.size = Vector2(210, 16)
-	root.add_child(hp_bar_bg)
-
+	hp_bar_bg.color = Color(0.05, 0.05, 0.08, 0.95)
+	hp_bar_bg.position = Vector2(40, 13)
+	hp_bar_bg.size = Vector2(118, 8)
+	hp_pill.add_child(hp_bar_bg)
 	hp_bar = ColorRect.new()
-	hp_bar.color = Color("#e51f26")
-	hp_bar.position = Vector2(20, 20)
-	hp_bar.size = Vector2(206, 12)
-	root.add_child(hp_bar)
+	hp_bar.color = Color("#30d158")
+	hp_bar.position = Vector2(40, 13)
+	hp_bar.size = Vector2(118, 8)
+	hp_pill.add_child(hp_bar)
+	hp_text = _label(hp_pill, Vector2(164, 8), 12, Color(0.95, 0.95, 0.97))
 
-	hp_text = _label(root, Vector2(20, 38), 12, Color(0.85, 0.75, 0.75))
-	wave_text = _label(root, Vector2(300, 16), 20, Color("#f2e9e0"))
-	alive_text = _label(root, Vector2(300, 42), 12, Color(0.72, 0.66, 0.66))
-	kills_text = _label(root, Vector2(620, 16), 18, Color("#f2e9e0"))
-	weapon_text = _label(root, Vector2(18, 430), 18, Color("#f2e9e0"))
-	ammo_text = _label(root, Vector2(18, 452), 16, Color("#d8c9a0"))
+	# counters
+	var wave_pill := _pill(root, Vector2(238, 18), Vector2(96, 34))
+	_labels_in(wave_pill, "WAVE")
+	wave_text = _label(wave_pill, Vector2(8, 16), 15, Color(0.97, 0.97, 0.99))
+
+	var body_pill := _pill(root, Vector2(342, 18), Vector2(120, 34))
+	_labels_in(body_pill, "ZOMBIES")
+	alive_text = _label(body_pill, Vector2(8, 16), 15, Color(0.97, 0.97, 0.99))
+
+	var kill_pill := _pill(root, Vector2(470, 18), Vector2(96, 34))
+	_labels_in(kill_pill, "KILLS")
+	kills_text = _label(kill_pill, Vector2(8, 16), 15, Color(0.97, 0.97, 0.99))
+
+	# weapon pill (bottom right, like the touch action button)
+	var wp_pill := _pill(root, Vector2(556, 408), Vector2(206, 46), Color("#0a84ff"), 0.20)
+	weapon_text = _label(wp_pill, Vector2(12, 6), 15, Color("#4da3ff"))
+	ammo_text = _label(wp_pill, Vector2(12, 24), 13, Color(0.85, 0.9, 1.0))
 	reload_bg = ColorRect.new()
-	reload_bg.color = Color(0.1, 0.09, 0.1, 0.85)
-	reload_bg.position = Vector2(120, 458)
-	reload_bg.size = Vector2(120, 8)
+	reload_bg.color = Color(0.1, 0.16, 0.25, 0.9)
+	reload_bg.position = Vector2(12, 40)
+	reload_bg.size = Vector2(182, 4)
 	reload_bg.visible = false
-	root.add_child(reload_bg)
+	wp_pill.add_child(reload_bg)
 	reload_fill = ColorRect.new()
-	reload_fill.color = Color("#ffd36b")
-	reload_fill.position = Vector2(121, 459)
-	reload_fill.size = Vector2(0, 6)
-	root.add_child(reload_fill)
+	reload_fill.color = Color("#4da3ff")
+	reload_fill.position = Vector2(12, 40)
+	reload_fill.size = Vector2(0, 4)
+	wp_pill.add_child(reload_fill)
 
-	banner = _label(root, Vector2(0, 150), 34, Color("#f2e9e0"))
-	banner.size = Vector2(780, 40)
+	var gr_pill := _pill(root, Vector2(470, 408), Vector2(76, 46), Color("#ff9f0a"), 0.22)
+	grenade_text = _label(gr_pill, Vector2(12, 12), 18, Color("#ffb340"))
+
+	banner = _label(root, Vector2(0, 120), 30, Color(0.93, 0.93, 0.95, 0.92))
+	banner.size = Vector2(780, 44)
 	banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	banner.visible = false
 
-	fps_text = _label(root, Vector2(700, 466), 11, Color(0.5, 0.48, 0.48))
+	fps_text = _label(root, Vector2(672, 468), 11, Color(0.42, 0.42, 0.46))
 
 	stick_move = Control.new()
 	stick_move.set_script(load("res://scripts/stick.gd"))
@@ -69,9 +100,32 @@ func _ready() -> void:
 	root.add_child(stick_move)
 	stick_aim = Control.new()
 	stick_aim.set_script(load("res://scripts/stick.gd"))
-	stick_aim.base_color = Color(1.0, 0.45, 0.4, 0.4)
+	stick_aim.base_color = Color(0.35, 0.65, 1.0, 0.45)
 	stick_aim.visible = false
 	root.add_child(stick_aim)
+
+
+func _pill(parent: Control, pos: Vector2, size: Vector2, border: Color = Color(1, 1, 1, 0.10), border_a: float = 0.10) -> Panel:
+	var p := Panel.new()
+	p.position = pos
+	p.size = size
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.03, 0.03, 0.05, 0.72)
+	sb.border_color = Color(border.r, border.g, border.b, border_a)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(9)
+	p.add_theme_stylebox_override("panel", sb)
+	parent.add_child(p)
+	return p
+
+
+func _labels_in(pill: Panel, text: String) -> void:
+	var l := Label.new()
+	l.text = text
+	l.position = Vector2(8, 4)
+	l.add_theme_font_size_override("font_size", 9)
+	l.add_theme_color_override("font_color", Color(0.55, 0.55, 0.6))
+	pill.add_child(l)
 
 
 func _label(parent: Control, pos: Vector2, size: int, col: Color) -> Label:
@@ -81,7 +135,8 @@ func _label(parent: Control, pos: Vector2, size: int, col: Color) -> Label:
 	l.add_theme_color_override("font_color", col)
 	l.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
 	l.add_theme_constant_override("shadow_offset_x", 1)
-	l.add_theme_constant_override("shadow_offset_y", 2)
+	l.add_theme_constant_override("shadow_offset_y", 1)
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	parent.add_child(l)
 	return l
 
@@ -90,9 +145,13 @@ func update_hud(p) -> void:
 	if p == null:
 		return
 	var frac: float = clampf(p.hp / p.max_hp, 0.0, 1.0)
-	hp_bar.size.x = 206.0 * frac
-	hp_bar.color = Color("#e51f26").lerp(Color("#ffd36b"), clampf(frac * 1.4, 0.0, 1.0))
-	hp_text.text = "HP %d" % int(ceil(p.hp))
+	hp_bar.size.x = 118.0 * frac
+	hp_bar.color = Color("#30d158")
+	if frac <= 0.5:
+		hp_bar.color = Color("#ff9f0a")
+	if frac <= 0.25:
+		hp_bar.color = Color("#ff453a")
+	hp_text.text = "%d" % int(ceil(p.hp))
 
 
 func show_stick(is_aim: bool, origin: Vector2, vec: Vector2) -> void:

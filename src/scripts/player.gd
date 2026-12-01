@@ -1,5 +1,7 @@
 extends Node2D
 ## The survivor: movement, aim, health. Weapons live in main.gd.
+## Drawn like the canvas build: circular head, blue slab torso, slab limbs,
+## pistol that follows the aim, muzzle flash, foot shadow.
 
 const GRAVITY := 0.55
 const SPEED := 4.2
@@ -20,40 +22,15 @@ var walk_phase := 0.0
 var joy_x := 0.0
 var joy_aim := Vector2.ZERO
 var joy_fire := false
-var parts := {}
-var gun: Sprite2D
-var muzzle_flash: Sprite2D
 
 
 func setup(p_main: Node) -> void:
 	main = p_main
-	position = Vector2(main.GROUND_Y * 0.0 + 480.0, main.GROUND_Y - h * 0.5)
+	position = Vector2(480.0, main.GROUND_Y - h * 0.5)
 
 
 func _ready() -> void:
 	z_index = 10
-	var white: Texture2D = main.white_tex
-	parts["legL"] = _part(white, Color("#243040"), Vector2(-6, 20), Vector2(9, 22))
-	parts["legR"] = _part(white, Color("#2d3b4d"), Vector2(6, 20), Vector2(9, 22))
-	parts["torso"] = _part(white, Color("#0a84ff"), Vector2(0, -12), Vector2(22, 26))
-	parts["armL"] = _part(white, Color("#e8c9a0"), Vector2(-10, -14), Vector2(7, 16))
-	parts["armR"] = _part(white, Color("#e8c9a0"), Vector2(10, -14), Vector2(7, 16))
-	parts["head"] = _part(white, Color("#e8c9a0"), Vector2(0, -32), Vector2(15, 15))
-	gun = _part(white, Color("#2a2f36"), Vector2(0, 0), Vector2(26, 6))
-	gun.z_index = 2
-	muzzle_flash = _part(white, Color("#ffd36b"), Vector2(0, 0), Vector2(10, 10))
-	muzzle_flash.visible = false
-	muzzle_flash.z_index = 3
-
-
-func _part(tex: Texture2D, col: Color, pos: Vector2, size: Vector2) -> Sprite2D:
-	var s := Sprite2D.new()
-	s.texture = tex
-	s.modulate = col
-	s.position = pos
-	s.scale = size
-	add_child(s)
-	return s
 
 
 func _physics_process(delta: float) -> void:
@@ -73,7 +50,6 @@ func _physics_process(delta: float) -> void:
 	if absf(vx) < 0.04:
 		vx = 0.0
 
-	# aim: the right stick wins, otherwise the mouse
 	if joy_aim.length() > 0.22:
 		aim_angle = joy_aim.angle()
 	else:
@@ -108,7 +84,7 @@ func _physics_process(delta: float) -> void:
 
 	hurt_flash = maxf(0.0, hurt_flash - delta * 1000.0)
 	walk_phase += absf(vx) * 0.12 * f
-	_update_visuals(f)
+	queue_redraw()
 
 
 func _resolve_obstacles() -> void:
@@ -140,35 +116,53 @@ func take_damage(dmg: float, dir: float) -> void:
 		main.end_game()
 
 
-func _update_visuals(f: float) -> void:
-	var swing: float = sin(walk_phase * 3.0) * 0.35 * clampf(absf(vx) / SPEED, 0.0, 1.0)
-	if on_ground:
-		parts["legL"].rotation = swing
-		parts["legR"].rotation = -swing
-	else:
-		parts["legL"].rotation = 0.5
-		parts["legR"].rotation = -0.3
-	# torso and head lean into the aim
-	var lean: float = clampf(vx / SPEED, -1.0, 1.0) * 0.06
-	parts["torso"].rotation = lean
-	parts["head"].rotation = lean * 0.5
-	var facing: float = 1.0 if cos(aim_angle) >= 0.0 else -1.0
-	# arms hold the gun toward the aim
-	for a in ["armL", "armR"]:
-		parts[a].position = Vector2(cos(aim_angle) * 10.0, -14.0 + sin(aim_angle) * 8.0)
-		parts[a].rotation = aim_angle
-	gun.rotation = aim_angle
-	gun.position = Vector2(cos(aim_angle) * 20.0, -8.0 + sin(aim_angle) * 20.0)
-	gun.flip_v = facing < 0.0
-	muzzle_flash.position = gun.position + Vector2(cos(aim_angle), sin(aim_angle)) * 16.0
-	muzzle_flash.rotation = aim_angle
-	muzzle_flash.visible = main.muzzle > 0.0
-	var flash_col := Color(1, 0.85, 0.4)
+func _draw() -> void:
+	var swing: float = sin(walk_phase * 3.0) * 0.32 * clampf(absf(vx) / SPEED, 0.0, 1.0)
+	if not on_ground:
+		swing = 0.45
+	var fx: float = 1.0 if cos(aim_angle) >= 0.0 else -1.0
+	var skin := Color("#e8c9a0")
+	var shirt := Color("#0a84ff")
 	if hurt_flash > 0.0:
-		flash_col = Color(1, 0.4, 0.4)
-	parts["torso"].modulate = Color("#0a84ff").lerp(Color(1, 0.2, 0.2), 0.5) if hurt_flash > 0.0 else Color("#0a84ff")
-	if hurt_flash > 0.0:
-		parts["head"].modulate = Color(1, 0.45, 0.45)
-	else:
-		parts["head"].modulate = Color("#e8c9a0")
-	muzzle_flash.modulate = flash_col
+		skin = skin.lerp(Color(1, 0.35, 0.35), 0.55)
+		shirt = shirt.lerp(Color(1, 0.2, 0.2), 0.5)
+
+	# foot shadow
+	draw_set_transform(Vector2(0, h * 0.5 + 1), 0.0, Vector2(1, 0.28))
+	draw_circle(Vector2.ZERO, 13.0, Color(0, 0, 0, 0.34))
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+	# legs
+	for side in [-1.0, 1.0]:
+		var rot: float = (swing if side < 0 else -swing) * fx
+		draw_set_transform(Vector2(6.0 * side, 20.0), rot, Vector2(1, 1))
+		draw_rect(Rect2(-4.5, -11.0, 9.0, 22.0), Color("#243040") if side < 0 else Color("#2d3b4d"))
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+	# torso + head
+	var lean: float = clampf(vx / SPEED, -1.0, 1.0) * 0.05
+	draw_set_transform(Vector2(0, -12.0), lean, Vector2(1, 1))
+	draw_rect(Rect2(-11, -13, 22, 26), shirt)
+	draw_rect(Rect2(-6, -11, 4, 19), Color(1, 1, 1, 0.08))
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+	draw_set_transform(Vector2(0, -32.0), lean * 0.5, Vector2(1, 1))
+	draw_circle(Vector2.ZERO, 8.0, skin)
+	draw_circle(Vector2(-2.4, -2.6), 3.2, skin.lightened(0.10))
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+	# gun arm toward the aim
+	var hand := Vector2(cos(aim_angle) * 14.0, -14.0 + sin(aim_angle) * 10.0)
+	draw_set_transform(hand, aim_angle, Vector2(1, 1))
+	draw_rect(Rect2(-3, -3, 7, 6), skin)
+	draw_rect(Rect2(2, -2.5, 18, 5), Color("#2a2f36"))
+	draw_rect(Rect2(2, -2.5, 18, 1.5), Color(1, 1, 1, 0.12))
+	if main.muzzle > 0.0:
+		draw_circle(Vector2(21, 0), 3.6, Color("#ffd36b"))
+		draw_circle(Vector2(21, 0), 1.8, Color(1, 1, 0.85))
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+	# other arm
+	draw_set_transform(Vector2(cos(aim_angle) * 8.0, -13.0 + sin(aim_angle) * 6.0), aim_angle, Vector2(1, 1))
+	draw_rect(Rect2(-3.5, -3, 7, 6), skin)
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)

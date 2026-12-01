@@ -1,7 +1,9 @@
 extends Node2D
 ## One zombie body. Limb-accurate damage, dismemberment, climb, crawl, burn.
 ## Rules and numbers are 1:1 from the canvas build (Zombie.js, ZombieAI.js,
-## DamageSystem.js).
+## DamageSystem.js). Rendering follows the canvas anatomy renderer: rectangular
+## limbs with a highlight stripe, elliptical skull with pupils, jagged wounds,
+## stump caps, health bar and state label.
 
 const LIMBS := ["head", "torso", "armL", "armR", "legL", "legR"]
 const LIMB_DEF := {
@@ -50,6 +52,7 @@ var prone := false
 var immobile := false
 var limbs := {}
 var parts := {}
+var wounds := {}
 var leg_phase := 0.0
 var attack_cd := 0.0
 var attack_anim := 0.0
@@ -76,8 +79,12 @@ var hit_since_spawn := 0
 var corpse_mode := false
 var depth_scale := 1.0
 var depth_offset := 0.0
-
-var white_tex: Texture2D
+var corpse_rot := 0.0
+var stand_off := 0.0
+var bar_bg: Sprite2D
+var bar_fill: Sprite2D
+var state_label: Label
+var wounds_ui: Array = []
 
 
 func setup(p_main: Node, p_player: Node, p_variant: String, p_x: float) -> void:
@@ -89,7 +96,8 @@ func setup(p_main: Node, p_player: Node, p_variant: String, p_x: float) -> void:
 	base_speed = d.baseSpeed
 	crawl_speed = d.crawlSpeed
 	scale_f = d.scale
-	depth_offset = randf_range(-4.0, 4.0)
+	depth_offset = randf_range(-7.0, 7.0)
+	stand_off = randf_range(0.0, 22.0)
 	position = Vector2(p_x, main.GROUND_Y - 70.0)
 	vy = 3.0
 	leg_phase = randf() * TAU
@@ -98,7 +106,6 @@ func setup(p_main: Node, p_player: Node, p_variant: String, p_x: float) -> void:
 
 func _ready() -> void:
 	z_index = 5
-	white_tex = main.white_tex
 	w = 22.0 * scale_f
 	h = 52.0 * scale_f
 	for t in LIMBS:
@@ -108,40 +115,15 @@ func _ready() -> void:
 			hanging = false, hang_timer = 0.0, kick = 0.0,
 			w = d.w * scale_f, h = d.h * scale_f,
 		}
-	_build_parts()
+		wounds[t] = []
+	_build_render()
 	if variant == "crawler":
-		# born without legs – it has been dragging itself for a while
 		for t in ["legL", "legR"]:
 			limbs[t].active = false
 			limbs[t].hp = 0.0
-			parts[t].visible = false
 		bleed = 55.0
 		prone = true
 		state = "CRAWLING"
-		depth_scale = 1.0
-
-
-func _build_parts() -> void:
-	var cols: Dictionary = ZCOL[variant]
-	for t in LIMBS:
-		var outline := Sprite2D.new()
-		outline.texture = white_tex
-		outline.modulate = Color(0.05, 0.05, 0.06)
-		outline.scale = Vector2(limbs[t].w + 2.0, limbs[t].h + 2.0)
-		outline.position = Vector2(LIMB_DEF[t].ox, LIMB_DEF[t].oy) * scale_f
-		outline.name = t + "_outline"
-		add_child(outline)
-		parts[t + "_outline"] = outline
-		var s := Sprite2D.new()
-		s.texture = white_tex
-		s.modulate = Color(cols[t])
-		s.name = t
-		# a 1x1 white texture scaled to the limb box
-		var sz: Vector2 = Vector2(limbs[t].w, limbs[t].h)
-		s.scale = sz
-		s.position = Vector2(LIMB_DEF[t].ox, LIMB_DEF[t].oy) * scale_f
-		add_child(s)
-		parts[t] = s
 
 
 func limb_pos(t: String) -> Vector2:
@@ -149,7 +131,6 @@ func limb_pos(t: String) -> Vector2:
 
 
 func limb_rect(t: String) -> Rect2:
-	var d: Dictionary = LIMB_DEF[t]
 	var sz := Vector2(limbs[t].w, limbs[t].h)
 	return Rect2(limb_pos(t) - sz * 0.5, sz)
 
@@ -174,6 +155,7 @@ func apply_damage(t: String, dmg: float, dir: float) -> void:
 	hit_since_spawn += 1
 	lb.kick = clampf(lb.kick + dir * 0.45, -0.7, 0.7)
 	var p := limb_pos(t)
+	_add_wound(t, p, float(LIMB_DEF[t].w) * 0.22)
 	main.blood_spray(p, dir, 1.0)
 	main.add_hitmark(p, false)
 	if lb.hp <= 0.0:
@@ -184,6 +166,25 @@ func apply_damage(t: String, dmg: float, dir: float) -> void:
 			lb.hang_timer = 0.26 + randf() * 0.24
 		else:
 			sever(t, dir)
+
+
+func _add_wound(t: String, world_pos: Vector2, r: float) -> void:
+	var arr: Array = wounds[t]
+	var center := limb_pos(t)
+	if wounds_ui.size() < 6:
+		var wnode := Sprite2D.new()
+		wnode.texture = main.wound_tex
+		wnode.visible = false
+		add_child(wnode)
+		wounds_ui.append(wnode)
+	arr.append({
+		x = clampf(world_pos.x - center.x, -limbs[t].w * 0.4, limbs[t].w * 0.4),
+		y = clampf(world_pos.y - center.y, -limbs[t].h * 0.4, limbs[t].h * 0.4),
+		r = clampf(r, 1.4, 4.2),
+		seed = randf() * 10.0,
+	})
+	if arr.size() > 5:
+		arr.pop_front()
 
 
 func sever(t: String, dir: float) -> void:
@@ -198,16 +199,11 @@ func sever(t: String, dir: float) -> void:
 	main.spawn_gib(t, p, dir, col, limbs[t].w, limbs[t].h)
 	bleed = 150.0
 	bleed_clock = 0.0
-	if parts.has(t):
-		parts[t].visible = false
-	if parts.has(t + "_outline"):
-		parts[t + "_outline"].visible = false
 	if (t == "legL" or t == "legR") and not dead:
 		stumble = 360.0
 	if t == "torso":
 		main.kill_zombie(self)
 		return
-	# a body that loses everything but the torso bleeds out
 	if active_limbs() <= 1 and not dead:
 		limbs["torso"].hp = maxf(1.0, limbs["torso"].hp)
 
@@ -220,8 +216,10 @@ func _physics_process(delta: float) -> void:
 	if really_dead:
 		return
 	_update_motion(f)
-	_update_visuals(f)
-	# stump bleeding
+	var cam_x: float = main.camera.position.x if main.camera != null else position.x
+	visible = absf(position.x - cam_x) < 540.0
+	if visible:
+		_refresh_render()
 	if bleed > 0.0:
 		bleed_clock -= delta * 1000.0
 		if bleed_clock <= 0.0:
@@ -326,7 +324,7 @@ func _update_motion(f: float) -> void:
 
 	if immobile or chainsaw_stagger > 0.0:
 		vx = 0.0
-	elif dist < MELEE_RANGE:
+	elif dist < MELEE_RANGE + stand_off:
 		vx = 0.0
 		var melee_gap: float = (w + player.w) * 0.5 + 5.0
 		var overlap: float = melee_gap - absf(dx)
@@ -335,7 +333,6 @@ func _update_motion(f: float) -> void:
 			position.x += away * minf(overlap, 2.0 * f)
 	else:
 		vx = 0.0 if stumble > 0.0 else dir_x * speed
-		# slight wander so a pack fans out instead of stacking on one pixel line
 		vx += sin(main.sim_time / 420.0 + leg_phase) * 0.22
 		if headless > 0.0:
 			vx += sin(main.sim_time / 95.0) * 0.8
@@ -347,7 +344,6 @@ func _update_motion(f: float) -> void:
 	if not immobile:
 		leg_phase += (0.3 if prone else 0.14) * f
 
-	# gravity + horizontal move with obstacle handling
 	position.x += vx * f
 	_resolve_obstacles(f, dir_x)
 	position.y += vy * f
@@ -356,7 +352,6 @@ func _update_motion(f: float) -> void:
 	var ground: float = main.GROUND_Y
 	if feet < ground:
 		on_ground = false
-		# standing on an obstacle lid?
 		for o in main.world.obstacles:
 			var top: float = o.position.y
 			if position.x > o.position.x - w * 0.5 and position.x < o.position.x + o.size.x + w * 0.5:
@@ -380,7 +375,6 @@ func _resolve_obstacles(f: float, dir_x: int) -> void:
 		var feet: float = position.y + h * 0.5
 		if feet <= top + 1.0:
 			continue
-		# foot level with the lid? push back out of the block
 		if absf(position.x - (o.position.x + o.size.x * 0.5)) < o.size.x * 0.5 + w * 0.5:
 			var rise: float = feet - top
 			if rise <= STEP_UP:
@@ -388,7 +382,6 @@ func _resolve_obstacles(f: float, dir_x: int) -> void:
 				vy = 0.0
 				on_ground = true
 			else:
-				# climb the wall when it stands between us and the player
 				if not is_climbing and climb_cd <= 0.0 and _wall_is_goal(o):
 					_start_climb(o)
 				var left: bool = position.x < o.position.x + o.size.x * 0.5
@@ -443,77 +436,145 @@ func _attack() -> void:
 	player.take_damage(dmg, attack_dir)
 
 
-func _update_visuals(f: float) -> void:
-	z_index = 4 + int(position.y / 8.0)
+# --------------------------------------------------------------------- render
+
+func _limb_color(t: String) -> Color:
+	var c := Color(ZCOL[variant][t])
+	if hit_flash > 0.0:
+		c = Color("#f0c0b8")
+	else:
+		var lb: Dictionary = limbs[t]
+		var frac: float = clampf(lb.hp / lb.max_hp, 0.0, 1.0) if lb.max_hp > 0.0 else 1.0
+		if frac < 0.65:
+			c = c.lerp(Color("#7d1a12"), (0.65 - frac) / 0.65 * 0.75)
+	if burning > 0.0:
+		c = c.lerp(Color(0.12, 0.07, 0.05), 0.35)
+	if corpse_mode:
+		c = c.lerp(Color(0.22, 0.15, 0.13), 0.55)
+	return c
+
+
+func _build_render() -> void:
+	# Sprites with a handful of shared textures: the renderer batches them into
+	# almost no draw calls (custom _draw was 2-3x slower on the Pi).
+	var cols: Dictionary = ZCOL[variant]
+	# foot shadow first so it renders under the body
+	var sh := Sprite2D.new()
+	sh.texture = main.shadow_tex
+	sh.scale = Vector2(maxf(10.0, w * 0.62) / 16.0, 0.9)
+	sh.position = Vector2(0, h * 0.5)
+	sh.modulate = Color(1, 1, 1, 0.9)
+	add_child(sh)
+	for t in LIMBS:
+		var sp := Sprite2D.new()
+		if t == "head":
+			sp.texture = main.head_tex
+			sp.scale = Vector2.ONE * (limbs[t].w / 64.0) * 1.15
+		else:
+			sp.texture = main.white_tex
+			sp.scale = Vector2(limbs[t].w, limbs[t].h)
+		sp.modulate = Color(cols[t])
+		sp.position = Vector2(LIMB_DEF[t].ox, LIMB_DEF[t].oy) * scale_f
+		add_child(sp)
+		parts[t] = sp
+	if parts.has("head"):
+		move_child(parts["head"], get_child_count() - 1)
+	# health bar
+	bar_bg = Sprite2D.new()
+	bar_bg.texture = main.white_tex
+	bar_bg.scale = Vector2(20, 3)
+	bar_bg.modulate = Color(0, 0, 0, 0.55)
+	bar_bg.position = Vector2(0, -46)
+	add_child(bar_bg)
+	bar_fill = Sprite2D.new()
+	bar_fill.texture = main.white_tex
+	bar_fill.scale = Vector2(20, 3)
+	bar_fill.modulate = Color("#30d158")
+	bar_fill.position = Vector2(0, -46)
+	add_child(bar_fill)
+	if variant == "crawler":
+		for t in ["legL", "legR"]:
+			parts[t].visible = false
+
+
+func _refresh_render() -> void:
+	if not parts.has("torso"):
+		return
 	var swing: float = sin(leg_phase)
 	var bob: float = sin(leg_phase * 2.0) * 1.2
-	if parts.has("torso"):
-		parts["torso"].position = Vector2(0, LIMB_DEF["torso"].oy * scale_f + bob)
-		parts["torso"].rotation = 0.0
-	if parts.has("head"):
-		parts["head"].position = Vector2(0, LIMB_DEF["head"].oy * scale_f + bob + (sin(leg_phase * 1.4) * 0.8))
-	if prone:
-		# dragging itself: torso low and tilted, arms reaching forward
-		if parts.has("torso"):
-			parts["torso"].position = Vector2(0, -6.0 + bob * 0.4)
-			parts["torso"].rotation = PI * 0.5 * 0.55 * facing
-		if parts.has("head"):
-			parts["head"].position = Vector2(4.0 * facing, -10.0 + bob * 0.4)
-		for a in ["armL", "armR"]:
-			if parts.has(a) and limbs[a].active:
-				parts[a].position = Vector2((8.0 + swing * 6.0) * facing, -6.0)
-				parts[a].rotation = PI * 0.5 * facing
-		for l in ["legL", "legR"]:
-			if parts.has(l):
-				parts[l].position = Vector2(-8.0 * facing, 0.0)
-				parts[l].rotation = PI * 0.5 * facing
-	else:
-		for l in ["legL", "legR"]:
-			if not parts.has(l) or not limbs[l].active:
-				continue
-			var s: float = swing if l == "legL" else -swing
-			parts[l].position = Vector2(LIMB_DEF[l].ox * scale_f, LIMB_DEF[l].oy * scale_f + bob * 0.4)
-			parts[l].rotation = s * 0.32
-			_sync_outline(l)
-		for a in ["armL", "armR"]:
-			if not parts.has(a) or not limbs[a].active:
-				continue
-			var s: float = -swing if a == "armL" else swing
-			if attack_anim > 0.0:
-				s = 0.9 * (attack_anim / ATTACK_ANIM_MS)
-			parts[a].position = Vector2(LIMB_DEF[a].ox * scale_f, LIMB_DEF[a].oy * scale_f + bob * 0.5)
-			parts[a].rotation = (-PI * 0.38 if facing < 0 else PI * 0.38) * facing + s * 0.18
-			_sync_outline(a)
-	if parts.has("torso"):
-		_sync_outline("torso")
-	if parts.has("head"):
-		_sync_outline("head")
-	# facing flips the whole body
-	scale.x = facing if facing != 0 else 1.0
-	scale.y = 1.0
-	# flash + kick decor
-	var flash_on: bool = hit_flash > 0.0
+	var body_y := 12.0 if prone else 0.0
+	scale.x = float(facing)
 	for t in LIMBS:
-		if parts.has(t):
-			var lb: Dictionary = limbs[t]
-			var base_col: Color = Color(ZCOL[variant][t])
-			if not lb.active:
+		if not parts.has(t):
+			continue
+		var sp: Sprite2D = parts[t]
+		sp.visible = limbs[t].active
+		if not sp.visible:
+			continue
+		var d: Dictionary = LIMB_DEF[t]
+		var pos := Vector2(float(d.ox) * scale_f, float(d.oy) * scale_f + bob * (0.5 if t != "head" else 1.0) + body_y + depth_offset)
+		var rot := 0.0
+		if prone and (t == "torso" or t == "armL" or t == "armR"):
+			rot = PI * 0.5
+			if t != "torso":
+				pos = Vector2((6.0 + swing * 5.0), -4.0 + body_y)
+		elif t == "legL" or t == "legR":
+			if prone:
+				pos = Vector2(-8.0, 2.0 + body_y)
+			else:
+				rot = (swing if t == "legL" else -swing) * 0.32
+		elif t == "armL" or t == "armR":
+			var sw: float = -swing if t == "armL" else swing
+			if attack_anim > 0.0 and t == ("armR" if attack_dir > 0 else "armL"):
+				sw = 0.9 * (attack_anim / ATTACK_ANIM_MS)
+			rot = -0.38 + sw * 0.18
+		if is_climbing and (t == "legL" or t == "legR"):
+			rot += climb_side * 0.26 * sin(leg_phase * 0.85)
+		rot += float(limbs[t].kick) * 0.5
+		sp.position = pos
+		sp.rotation = rot
+		sp.modulate = _limb_color(t)
+	# wound overlays follow their limb
+	for t in LIMBS:
+		var arr: Array = wounds[t]
+		var i := 0
+		for wd in arr:
+			if i >= wounds_ui.size():
+				break
+			var wnode: Sprite2D = wounds_ui[i]
+			if not limbs[t].active:
+				wnode.visible = false
+				i += 1
 				continue
-			var c: Color = Color(1, 1, 1) if flash_on else base_col
-			if burning > 0.0:
-				c = c.lerp(Color(1.0, 0.45, 0.08), 0.72)
-			parts[t].modulate = c
-			parts[t].position.x += lb.kick * 2.0
+			wnode.visible = true
+			var host: Sprite2D = parts[t]
+			wnode.global_position = host.global_position + Vector2(float(wd.x), float(wd.y)).rotated(host.rotation)
+			wnode.rotation = host.rotation
+			wnode.scale = Vector2.ONE * (float(wd.r) / 16.0)
+			i += 1
+	# bar
+	if bar_bg != null:
+		var total := 0.0
+		var max_total := 0.0
+		for t in LIMBS:
+			if limbs[t].active:
+				total += maxf(0.0, float(limbs[t].hp))
+			max_total += float(limbs[t].max_hp)
+		var ratio: float = clampf(total / maxf(1.0, max_total), 0.0, 1.0)
+		var show_bar: bool = headless <= 0.0 and not is_climbing and not corpse_mode and ratio < 0.995
+		bar_bg.visible = show_bar
+		bar_fill.visible = show_bar
+		var by: float = (-20.0 if prone else -46.0) + depth_offset
+		bar_bg.position = Vector2(0, by)
+		bar_fill.position = Vector2(-10.0 + 10.0 * ratio, by)
+		bar_fill.scale = Vector2(20.0 * ratio, 3)
+		var col := Color("#30d158")
+		if ratio <= 0.5:
+			col = Color("#ff9f0a")
+		if ratio <= 0.25:
+			col = Color("#ff453a")
+		bar_fill.modulate = col
 
-
-func _sync_outline(t: String) -> void:
-	var o: Sprite2D = parts.get(t + "_outline")
-	var p: Sprite2D = parts.get(t)
-	if o == null or p == null:
-		return
-	o.position = p.position
-	o.rotation = p.rotation
-	o.visible = p.visible
 
 
 func become_corpse() -> void:
@@ -521,14 +582,29 @@ func become_corpse() -> void:
 	corpse_mode = true
 	set_physics_process(false)
 	z_index = 2
-	# fold the body down into a pile and darken it
+	corpse_rot = PI * 0.5 * float(facing) + randf_range(-0.3, 0.3)
+	position.y += 6.0
 	for t in LIMBS:
-		if not parts.has(t):
-			continue
-		var p: Sprite2D = parts[t]
-		if not p.visible:
-			continue
-		p.rotation = PI * 0.5 * facing + randf_range(-0.35, 0.35)
-		p.position += Vector2(randf_range(-4, 4), randf_range(6, 16))
-		p.modulate = p.modulate.lerp(Color(0.22, 0.19, 0.18), 0.58)
-	scale.y = 0.92
+		if parts.has(t):
+			parts[t].visible = limbs[t].active
+			parts[t].modulate = parts[t].modulate.lerp(Color(0.24, 0.17, 0.15), 0.55)
+			parts[t].rotation = corpse_rot * 0.12 + randf_range(-0.2, 0.2)
+			parts[t].position.y += randf_range(2.0, 8.0)
+	if bar_bg != null:
+		bar_bg.visible = false
+		bar_fill.visible = false
+	if state_label != null:
+		state_label.visible = false
+	scale.x = float(facing)
+
+
+func _draw_corpse() -> void:
+	# a dead body is a dark heap: torso, head and one limb, no wounds, no bar
+	var base := Color(ZCOL[variant]["torso"]).lerp(Color(0.22, 0.15, 0.13), 0.62)
+	var skin := Color(ZCOL[variant]["head"]).lerp(Color(0.24, 0.17, 0.15), 0.6)
+	draw_set_transform(Vector2(-2, 6), corpse_rot * 0.15, Vector2(1, 1))
+	draw_rect(Rect2(-12, -6, 24, 13), base)
+	draw_rect(Rect2(-9, -9, 9, 6), base.darkened(0.15))
+	draw_circle(Vector2(10, -2), 6.0, skin)
+	draw_rect(Rect2(-16, 2, 10, 5), base.darkened(0.25))
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)

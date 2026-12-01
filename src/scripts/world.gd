@@ -1,9 +1,11 @@
 extends Node2D
-## Level geometry: ground, obstacle blocks, parallax ruins.
-## Numbers are 1:1 from the canvas game (src/config/world.js).
+## Level look, ported from the canvas renderer: isometric slab floor with
+## diamond tiles, 2.5D obstacle blocks, distant ruins, spawn-zone signage.
 
 const GROUND_Y := 447.0
 const LEVEL_W := 9315.0
+const TILE_W := 72.0
+const TILE_H := 24.0
 
 const SPECS := [
 	{x = 700, w = 120, h = 60}, {x = 980, w = 70, h = 40}, {x = 1150, w = 90, h = 85},
@@ -50,48 +52,121 @@ func _build_skyline() -> void:
 		x += w + 30.0 + rnd.call() * 90.0
 
 
+var last_draw_x := -9999.0
+
+
 func set_camera_x(v: float) -> void:
 	cam_x = v
-	queue_redraw()
+	if absf(v - last_draw_x) > 3.0:
+		last_draw_x = v
+		queue_redraw()
 
 
 func _draw() -> void:
-	# sky
-	draw_rect(Rect2(0, -2000, LEVEL_W, GROUND_Y + 2000), Color("#141018"))
-	# parallax ruins
+	var left: float = cam_x - 420.0
+	var right: float = cam_x + 460.0
+	draw_rect(Rect2(left - 300, -1400, (right - left) + 600, GROUND_Y + 1400), Color("#0c0c14"))
+	# distant ruins
 	for b in skyline:
-		var sx: float = b.x - cam_x * 0.72
-		if sx < cam_x - 400 or sx > cam_x + 1400:
+		var sx: float = b.x - cam_x * 0.28
+		if sx < left - 260 or sx > right + 260:
 			continue
-		var top: float = GROUND_Y - b.dy
-		draw_rect(Rect2(sx, top - b.h, b.w, b.h + b.dy), Color(0.10, 0.09, 0.14))
-		draw_rect(Rect2(sx, top - b.h, b.w, 3), Color(0.16, 0.14, 0.20))
+		_draw_block(sx, GROUND_Y - b.dy - b.h, b.w, b.h, Color("#181828"), Color("#11111d"),
+			Color("#202033"), 12.0, 8.0, GROUND_Y)
 	# mid ruins
 	for b in skyline:
-		var sx: float = b.x - cam_x * 0.35
-		if sx < cam_x - 400 or sx > cam_x + 1400:
+		var sx: float = b.x - cam_x * 0.12
+		if sx < left - 260 or sx > right + 260:
 			continue
-		var top: float = GROUND_Y - b.dy * 0.45
-		draw_rect(Rect2(sx + 40, top - b.h * 0.55, b.w * 0.8, b.h * 0.55 + b.dy), Color(0.07, 0.06, 0.09))
-	# ground
-	draw_rect(Rect2(-500, GROUND_Y, LEVEL_W + 1000, 900), Color("#1c1517"))
-	draw_rect(Rect2(-500, GROUND_Y, LEVEL_W + 1000, 5), Color("#2a2024"))
-	# ground grime bands
-	var gx := int(cam_x / 130.0) * 130.0 - 260.0
-	while gx < cam_x + 1100.0:
-		var h := 26.0 + fmod(absf(gx * 7.13), 40.0)
-		draw_rect(Rect2(gx, GROUND_Y + 6, 62, h), Color(0.09, 0.07, 0.08, 0.85))
-		gx += 130.0
-	# obstacles
+		_draw_block(sx + 30.0, GROUND_Y - b.dy * 0.55 - b.h * 0.6, b.w * 0.82, b.h * 0.6,
+			Color("#101020"), Color("#0b0b16"), Color("#161628"), 10.0, 6.0, GROUND_Y)
+	_draw_floor(left, right)
+	# spawn signage on the back wall
+	for anchor in [760.0, 1950.0, 3150.0, 4350.0, 5550.0, 6750.0, 7950.0, 9100.0]:
+		if anchor < left - 200 or anchor > right + 200:
+			continue
+		draw_string(ThemeDB.fallback_font, Vector2(anchor, GROUND_Y - 58), "SPAWN ZONE ->",
+			HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.48, 0.16, 0.16, 0.6))
 	for o in obstacles:
-		if o.position.x + o.size.x < cam_x - 200 or o.position.x > cam_x + 1100:
+		if o.position.x + o.size.x < left - 90 or o.position.x > right + 90:
 			continue
-		draw_rect(o, Color("#2b2b31"))
-		draw_rect(Rect2(o.position.x, o.position.y, o.size.x, 6), Color("#3d3d46"))
-		draw_rect(Rect2(o.position.x, o.position.y, 4, o.size.y), Color("#37373f"))
-		draw_rect(Rect2(o.position.x + o.size.x - 4, o.position.y, 4, o.size.y), Color("#232329"))
-		# brick seams
-		var rows := int(o.size.y / 18.0)
-		for r in rows:
-			var yy: float = o.position.y + r * 18.0 + 12.0
-			draw_line(Vector2(o.position.x + 4, yy), Vector2(o.position.x + o.size.x - 4, yy), Color(0.13, 0.13, 0.15), 1.0)
+		_draw_obstacle(o)
+
+
+func _draw_floor(left: float, right: float) -> void:
+	var y := GROUND_Y
+	var w: float = right - left
+	draw_rect(Rect2(left, y + 12, w, 493 - y - 12), Color("#16162a"))
+	draw_rect(Rect2(left, y - 12, w, 24), Color("#252540"))
+	var start_x: float = floor(left / TILE_W) * TILE_W
+	var x := start_x
+	while x < right + TILE_W:
+		var alt: bool = int(floor(x / TILE_W)) % 2 == 0
+		var cx: float = x + TILE_W * 0.5
+		var quad := PackedVector2Array([
+			Vector2(x, y), Vector2(cx, y - TILE_H * 0.5),
+			Vector2(x + TILE_W, y), Vector2(cx, y + TILE_H * 0.5),
+		])
+		draw_colored_polygon(quad, Color("#353553") if alt else Color("#2b2b46"))
+		var outline := PackedVector2Array([quad[0], quad[1], quad[2], quad[3], quad[0]])
+		draw_polyline(outline, Color(0.686, 0.686, 0.92, 0.24), 1.0)
+		var facet := PackedVector2Array([
+			Vector2(cx, y - TILE_H * 0.5 + 2), Vector2(x + TILE_W - 2, y),
+			Vector2(cx, y + 1), Vector2(x + 2, y),
+		])
+		draw_colored_polygon(facet, Color(1, 1, 1, 0.06) if alt else Color(0, 0, 0, 0.14))
+		x += TILE_W
+	x = start_x
+	while x < right + TILE_W:
+		draw_line(Vector2(x, y + 12), Vector2(x, 493), Color(0.47, 0.47, 0.745, 0.22), 1.0)
+		draw_line(Vector2(x, y + 12), Vector2(x + TILE_W * 0.5, 493), Color(0.47, 0.47, 0.745, 0.22), 1.0)
+		x += TILE_W
+	draw_line(Vector2(left, y + 11.5), Vector2(right, y + 11.5), Color(0.8, 0.8, 1.0, 0.32), 1.0)
+
+
+func _draw_block(x: float, y: float, w: float, h: float, front: Color, side: Color, top: Color,
+		dx: float, dy: float, ground: float) -> void:
+	draw_rect(Rect2(x, y, w, h), front)
+	var bottom: float = minf(ground - 2.0, y + h)
+	if bottom < ground - 2.0:
+		draw_rect(Rect2(x, bottom, w, ground - 2.0 - bottom), front.darkened(0.25))
+	draw_colored_polygon(PackedVector2Array([
+		Vector2(x + w, y), Vector2(x + w + dx, y - dy),
+		Vector2(x + w + dx, bottom - dy), Vector2(x + w, bottom),
+	]), side)
+	draw_colored_polygon(PackedVector2Array([
+		Vector2(x, y), Vector2(x + w, y), Vector2(x + w + dx, y - dy), Vector2(x + dx, y - dy),
+	]), top)
+	draw_rect(Rect2(x + 5, y + 4, w - 10, 3), Color(0.588, 0.588, 0.86, 0.10))
+
+
+func _draw_obstacle(o: Rect2) -> void:
+	var x: float = o.position.x
+	var y: float = o.position.y
+	var w: float = o.size.x
+	var h: float = o.size.y
+	var dx: float = clampf(w * 0.16, 8.0, 22.0)
+	var dy: float = clampf(h * 0.08, 5.0, 12.0)
+	draw_set_transform(Vector2(x + w * 0.5 + 3, y + h + 2), 0.0, Vector2(1.0, 0.28))
+	draw_circle(Vector2.ZERO, w * 0.58, Color(0, 0, 0, 0.28))
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	var steps := 8
+	for i in steps:
+		var t: float = float(i) / float(steps)
+		var col: Color = Color("#38385a").lerp(Color("#24243d"), t)
+		draw_rect(Rect2(x, y + h * t, w, h / float(steps) + 1.0), col)
+	draw_colored_polygon(PackedVector2Array([
+		Vector2(x + w, y), Vector2(x + w + dx, y - dy),
+		Vector2(x + w + dx, y + h - dy), Vector2(x + w, y + h),
+	]), Color("#151526"))
+	var top := PackedVector2Array([
+		Vector2(x, y), Vector2(x + w, y), Vector2(x + w + dx, y - dy), Vector2(x + dx, y - dy),
+	])
+	draw_colored_polygon(top, Color("#4b4b73"))
+	var outline := PackedVector2Array([top[0], top[1], top[2], top[3], top[0]])
+	draw_polyline(outline, Color(0.765, 0.765, 1.0, 0.35), 1.0)
+	draw_rect(Rect2(x + 0.5, y + 0.5, w - 1, h - 1), Color(1, 1, 1, 0.12), false, 1.0)
+	var i2 := 1
+	while i2 * 22.0 < h:
+		draw_rect(Rect2(x + 6, y + i2 * 22.0, w - 12, 2), Color(1, 1, 1, 0.05))
+		i2 += 1

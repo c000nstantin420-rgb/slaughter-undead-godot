@@ -11,9 +11,9 @@ const FLAME_RANGE := 176.0
 const FLAME_SPREAD := 0.42
 const FLAME_BURN_MS := 9000.0
 const MELEE_RANGE := 56.0
-const DECAL_CAP := 1400
+const DECAL_CAP := 320
 const GIB_CAP := 260
-const PARTICLE_CAP := 420
+const PARTICLE_CAP := 240
 
 const WEAPONS := [
 	{id = "pistol", name = "PISTOL", behavior = "hitscan", dmg = 34.5, cooldown = 240.0,
@@ -78,6 +78,9 @@ var fx_root: Node2D
 var blood_root: Node2D
 
 var white_tex: Texture2D
+var head_tex: Texture2D
+var wound_tex: Texture2D
+var shadow_tex: Texture2D
 var blood_textures: Array[Texture2D] = []
 var zombies: Array = []
 var corpses: Array = []
@@ -87,11 +90,15 @@ var particles: Array = []
 var decals: Array = []
 var hitmarks: Array = []
 var decal_ring := 0
+var money: Array = []
 
 
 func _ready() -> void:
 	randomize()
 	white_tex = _make_white()
+	head_tex = _make_head()
+	wound_tex = _make_wound()
+	shadow_tex = _make_shadow()
 	for i in 6:
 		blood_textures.append(_make_splat(48 + i * 6))
 	world = Node2D.new()
@@ -142,20 +149,88 @@ func _make_white() -> Texture2D:
 	return ImageTexture.create_from_image(img)
 
 
+func _make_head() -> Texture2D:
+	# white so the variant colour modulates it; sockets baked in
+	var img := Image.create(64, 64, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	for y in 64:
+		for x in 64:
+			var dx: float = float(x) - 31.5
+			var dy: float = float(y) - 31.5
+			var d: float = sqrt(dx * dx + dy * dy)
+			if d <= 30.0:
+				var shade: float = 1.0 - clampf((dx * 0.6 + dy * 0.8) / 70.0, 0.0, 0.18)
+				img.set_pixel(x, y, Color(shade, shade, shade, 1.0))
+	# eye sockets + pupils
+	for eye_x in [-10.5, 10.5]:
+		for y in 64:
+			for x in 64:
+				var ex: float = float(x) - (31.5 + eye_x)
+				var ey: float = float(y) - (32.5 + 1.2)
+				var ed: float = sqrt(ex * ex / 49.0 + ey * ey / 25.0)
+				if ed <= 1.0:
+					img.set_pixel(x, y, Color(0.30, 0.26, 0.24, 1.0))
+				var px: float = float(x) - (31.5 + eye_x)
+				var py: float = float(y) - (32.5 + 1.2)
+				if sqrt(px * px / 5.0 + py * py / 7.0) <= 1.0:
+					img.set_pixel(x, y, Color(0.06, 0.06, 0.08, 1.0))
+	return ImageTexture.create_from_image(img)
+
+
+func _make_shadow() -> Texture2D:
+	var img := Image.create(32, 16, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	for y in 16:
+		for x in 32:
+			var dx: float = (float(x) - 15.5) / 15.5
+			var dy: float = (float(y) - 7.5) / 7.5
+			var d: float = sqrt(dx * dx + dy * dy)
+			if d <= 1.0:
+				img.set_pixel(x, y, Color(0, 0, 0, 0.34 * (1.0 - d * 0.55)))
+	return ImageTexture.create_from_image(img)
+
+
+func _make_wound() -> Texture2D:
+	var img := Image.create(32, 32, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	for y in 32:
+		for x in 32:
+			var dx: float = float(x) - 15.5
+			var dy: float = float(y) - 15.5
+			var a: float = atan2(dy, dx)
+			var r: float = sqrt(dx * dx + dy * dy)
+			var edge: float = 12.0 * (0.82 + 0.18 * sin(a * 3.0))
+			if r <= edge:
+				var inner: float = 5.5 * (0.7 + 0.3 * sin(a * 4.0))
+				if r <= inner:
+					img.set_pixel(x, y, Color(0.55, 0.16, 0.13, 1.0))
+				else:
+					img.set_pixel(x, y, Color(0.34, 0.05, 0.04, 1.0))
+	return ImageTexture.create_from_image(img)
+
+
 func _make_splat(size: int) -> Texture2D:
+	# irregular blob so ground blood is not a rectangle, still one shared texture
 	var img := Image.create(size, size, false, Image.FORMAT_RGBA8)
 	img.fill(Color(1, 1, 1, 0))
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash(size)
-	for i in 9:
-		var cx := rng.randf_range(size * 0.25, size * 0.75)
-		var cy := rng.randf_range(size * 0.25, size * 0.75)
-		var r := rng.randf_range(size * 0.12, size * 0.32)
-		img.fill_rect(Rect2i(int(cx - r), int(cy - r), int(r * 2), int(r * 2)), Color(1, 1, 1, 0.85))
+	for y in size:
+		for x in size:
+			var hit := false
+			for i in 5:
+				var cx: float = float(size) * (0.3 + 0.1 * float(i))
+				var cy: float = float(size) * (0.5 + 0.03 * float(i % 3))
+				var rr: float = float(size) * (0.16 + 0.03 * float(i % 4))
+				var dx: float = float(x) - cx
+				var dy: float = (float(y) - cy) * 2.4
+				if sqrt(dx * dx + dy * dy) <= rr:
+					hit = true
+					break
+			if hit:
+				img.set_pixel(x, y, Color(1, 1, 1, 1))
 	return ImageTexture.create_from_image(img)
 
-
-# ---------------------------------------------------------------- run control
 
 func start_game() -> void:
 	for z in zombies:
@@ -173,6 +248,10 @@ func start_game() -> void:
 	for c in corpses:
 		if is_instance_valid(c):
 			c.queue_free()
+	for m in money:
+		if is_instance_valid(m.node):
+			m.node.queue_free()
+	money.clear()
 	zombies.clear()
 	gibs.clear()
 	particles.clear()
@@ -288,6 +367,7 @@ func kill_zombie(z: Node) -> void:
 		return
 	kills += 1
 	z.become_corpse()
+	spawn_money(z.position)
 	if not corpses.has(z):
 		corpses.append(z)
 	blood_burst(z.position + Vector2(0, -8), 0.4)
@@ -296,15 +376,15 @@ func kill_zombie(z: Node) -> void:
 # ---------------------------------------------------------------- damage fx
 
 func add_decal(x: float, y: float, r: float) -> void:
-	var s := Sprite2D.new()
-	s.texture = blood_textures[randi() % blood_textures.size()]
-	s.position = Vector2(x, y)
-	var sc: float = clampf(r / 16.0, 0.25, 2.4)
-	s.scale = Vector2(sc, sc * randf_range(0.35, 0.55))
-	s.modulate = Color(0.55 + randf() * 0.3, 0.03, 0.06, 0.85)
-	s.z_index = -4
-	blood_root.add_child(s)
-	decals.append(s)
+	# shared-texture sprites batch into a single draw call, polygons do not
+	var sp := Sprite2D.new()
+	sp.texture = blood_textures[randi() % blood_textures.size()]
+	sp.position = Vector2(x, y)
+	sp.scale = Vector2(clampf(r / 14.0, 0.25, 2.2), clampf(r / 26.0, 0.12, 0.9))
+	sp.modulate = Color(0.42 + randf() * 0.3, 0.02, 0.04, 0.92)
+	sp.z_index = -4
+	blood_root.add_child(sp)
+	decals.append(sp)
 	if decals.size() > DECAL_CAP:
 		var old: Node = decals.pop_front()
 		if is_instance_valid(old):
@@ -314,7 +394,7 @@ func add_decal(x: float, y: float, r: float) -> void:
 func blood_spray(pos: Vector2, dir: float, amount: float) -> void:
 	var n: int = maxi(1, int(round(7.0 * amount)))
 	for i in n:
-		var p := _particle(pos, Color(0.75, 0.03, 0.06), randf_range(1.6, 3.4), randf_range(2.0, 4.0))
+		var p := _particle(pos, Color(0.75, 0.03, 0.06), randf_range(1.2, 2.6), randf_range(1.6, 3.2))
 		p["vx"] = dir * randf_range(0.6, 4.2) + randf_range(-1.5, 1.5)
 		p["vy"] = randf_range(-4.2, -0.6)
 	if randf() < 0.55:
@@ -323,7 +403,7 @@ func blood_spray(pos: Vector2, dir: float, amount: float) -> void:
 
 func blood_burst(pos: Vector2, dir: float) -> void:
 	for i in 26:
-		var p := _particle(pos, Color(0.8, 0.04, 0.07), randf_range(2.0, 4.6), randf_range(2.5, 5.0))
+		var p := _particle(pos, Color(0.8, 0.04, 0.07), randf_range(1.5, 3.2), randf_range(2.0, 4.0))
 		p["vx"] = dir * randf_range(1.5, 6.5) + randf_range(-2.5, 2.5)
 		p["vy"] = randf_range(-6.5, -1.0)
 	for i in 4:
@@ -344,6 +424,19 @@ func spawn_gib(t: String, pos: Vector2, dir: float, col: Color, gw: float, gh: f
 		var g: Dictionary = gibs.pop_front()
 		if is_instance_valid(g.node):
 			g.node.queue_free()
+
+
+func spawn_money(pos: Vector2) -> void:
+	for i in (1 + randi() % 3):
+		var bill := Polygon2D.new()
+		bill.polygon = PackedVector2Array([
+			Vector2(-4.5, -2.6), Vector2(4.5, -2.6), Vector2(4.5, 2.6), Vector2(-4.5, 2.6),
+		])
+		bill.color = Color("#4c945c") if i % 2 == 0 else Color("#70c27e")
+		bill.position = pos + Vector2(randf_range(-9, 9), randf_range(-8, 2))
+		bill.z_index = 3
+		fx_root.add_child(bill)
+		money.append({node = bill, vx = randf_range(-1.2, 1.2), vy = randf_range(-2.8, -0.6), grounded = false})
 
 
 func spawn_flame_puff(pos: Vector2) -> void:
@@ -790,7 +883,7 @@ func _separate_zombies() -> void:
 		for j in range(i + 1, live.size()):
 			var b: Node = live[j]
 			var dx: float = b.position.x - a.position.x
-			var min_d: float = (a.w + b.w) * 0.62
+			var min_d: float = (a.w + b.w) * 0.78
 			if absf(dx) < min_d and absf(b.position.y - a.position.y) < 34.0:
 				var push: float = (min_d - absf(dx)) * 0.5
 				var dir: float = 1.0 if dx >= 0.0 else -1.0
@@ -812,6 +905,17 @@ func _update_fx(delta: float) -> void:
 				g.node.position.y = GROUND_Y - 3.0 + randf_range(-2, 3)
 				g.grounded = true
 				add_decal(g.node.position.x, GROUND_Y, 5.0 + randf() * 5.0)
+	# dropped cash settles on the floor
+	for m in money:
+		if not is_instance_valid(m.node):
+			continue
+		if not m.grounded:
+			m.node.position.x += m.vx * delta * 60.0
+			m.vy += 0.42 * delta * 60.0
+			m.node.position.y += m.vy * delta * 60.0
+			if m.node.position.y >= GROUND_Y - 2.0:
+				m.node.position.y = GROUND_Y - 2.0 + randf_range(-1.5, 1.5)
+				m.grounded = true
 	# particles
 	var keep: Array = []
 	for p in particles:
@@ -822,7 +926,7 @@ func _update_fx(delta: float) -> void:
 			p.node.queue_free()
 			continue
 		p.node.position.x += p.vx * delta * 60.0
-		p.node.position.y += p.vy * delta * 60.0
+		p.node.position.y = minf(p.node.position.y + p.vy * delta * 60.0, GROUND_Y - 1.0)
 		if p.vy < 0.0:
 			p.vy += 0.35 * delta * 60.0
 		var k: float = clampf(p.life / p.max_life, 0.0, 1.0)
@@ -859,29 +963,29 @@ func _update_camera(delta: float) -> void:
 
 func _update_hud() -> void:
 	var w := current_weapon()
-	hud.hp_text.text = "HP %d" % int(ceil(player.hp))
 	hud.update_hud(player)
-	hud.wave_text.text = "WAVE %d" % wave
+	hud.wave_text.text = str(wave)
 	var alive := 0
 	for z in zombies:
 		if is_instance_valid(z) and not z.dead:
 			alive += 1
-	hud.alive_text.text = "%d UNDEAD ALIVE   /   %d LEFT IN WAVE" % [alive, spawn_queue]
-	hud.kills_text.text = "KILLS %d" % kills
-	hud.weapon_text.text = w.name if mags.has(w.id) else w.name
+	hud.alive_text.text = str(alive)
+	hud.kills_text.text = str(kills)
+	hud.weapon_text.text = w.name
 	if int(w.mag) > 0:
-		hud.ammo_text.text = "%d / %d" % [int(mags[w.id]), int(w.mag)]
+		hud.ammo_text.text = "%d/%d" % [int(mags[w.id]), int(w.mag)]
 	else:
-		hud.ammo_text.text = "∞"
+		hud.ammo_text.text = "--"
 	if w.id == "flamethrower":
 		hud.ammo_text.text = "%d" % int(mags[w.id])
+	hud.grenade_text.text = "x%d" % grenades
 	var reloading: bool = reload_timer > 0.0 and reload_weapon == w.id
 	hud.reload_bg.visible = reloading
 	hud.reload_fill.visible = reloading
 	if reloading:
 		var pct: float = 1.0 - reload_timer / RELOAD_MS
-		hud.reload_fill.size.x = 118.0 * clampf(pct, 0.0, 1.0)
-	hud.fps_text.text = "%d fps   grenades %d" % [Engine.get_frames_per_second(), grenades]
+		hud.reload_fill.size.x = 182.0 * clampf(pct, 0.0, 1.0)
+	hud.fps_text.text = "%d fps" % Engine.get_frames_per_second()
 
 
 func _input(event: InputEvent) -> void:
