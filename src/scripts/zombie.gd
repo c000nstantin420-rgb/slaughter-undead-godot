@@ -52,6 +52,9 @@ var prone := false
 var immobile := false
 var limbs := {}
 var parts := {}
+var layers := {}
+var pupils: Array = []
+var shadow_node: Sprite2D
 var wounds := {}
 var leg_phase := 0.0
 var attack_cd := 0.0
@@ -82,6 +85,7 @@ var depth_offset := 0.0
 var corpse_rot := 0.0
 var stand_off := 0.0
 var frozen := false
+var stumps := {}
 var bar_bg: Sprite2D
 var bar_fill: Sprite2D
 var state_label: Label
@@ -216,9 +220,9 @@ func _wound_at(t: String, world_hit: Vector2, caliber: float) -> Dictionary:
 
 
 func _bind_wound_node(w: Dictionary) -> void:
-	if wound_ui.size() >= 10:
-		w["node"] = null
-		return
+	# holes are punched by the layer shader now, no overlay sprites needed
+	w["node"] = null
+	return
 	var sp := Sprite2D.new()
 	sp.texture = main.wound_tex
 	sp.visible = true
@@ -355,6 +359,23 @@ func apply_damage(t: String, dmg: float, dir: float, caliber: float = 3.2, hit_p
 			sever(t, dir)
 
 
+func _spawn_stump(t: String) -> void:
+	if stumps.has(t):
+		return
+	var sp := Sprite2D.new()
+	sp.texture = main.stump_tex
+	sp.scale = Vector2.ONE * (float(LIMB_DEF[t].w) * 0.9 / 16.0)
+	var anchor := Vector2(float(LIMB_DEF[t].ox), float(LIMB_DEF[t].oy))
+	if t == "legL" or t == "legR":
+		anchor = Vector2(float(LIMB_DEF[t].ox), 0.0)
+	elif t == "head":
+		anchor = Vector2(0, -21.0)
+	sp.position = anchor
+	sp.z_index = 1
+	add_child(sp)
+	stumps[t] = sp
+
+
 func sever(t: String, dir: float) -> void:
 	if not limbs[t].active and not limbs[t].hanging:
 		return
@@ -362,9 +383,10 @@ func sever(t: String, dir: float) -> void:
 	limbs[t].active = false
 	limbs[t].hanging = false
 	var p := limb_pos(t)
+	_spawn_stump(t)
 	var col: Color = Color(ZCOL[variant][t])
 	main.blood_burst(p, dir)
-	main.spawn_gib(t, p, dir, col, limbs[t].w, limbs[t].h)
+	main.spawn_gib(t, p, dir, col, limbs[t].w, limbs[t].h, variant)
 	bleed = 150.0
 	bleed_clock = 0.0
 	if (t == "legL" or t == "legR") and not dead:
@@ -669,31 +691,66 @@ func _limb_color(t: String) -> Color:
 
 
 func _build_render() -> void:
-	# Sprites with a handful of shared textures: the renderer batches them into
-	# almost no draw calls (custom _draw was 2-3x slower on the Pi).
-	var cols: Dictionary = ZCOL[variant]
-	# foot shadow first so it renders under the body
+	# Three stacked sprites per limb, generated from the canvas renderer's own
+	# anatomy art: organ at the bottom, bone above it, skin on top. Wound holes
+	# are punched by a shader so the layer below shows through exactly like the
+	# original drawAnatomyWounds().
 	var sh := Sprite2D.new()
 	sh.texture = main.shadow_tex
 	sh.scale = Vector2(maxf(10.0, w * 0.62) / 16.0, 0.9)
 	sh.position = Vector2(0, h * 0.5)
-	sh.modulate = Color(1, 1, 1, 0.9)
 	add_child(sh)
+	shadow_node = sh
+	var atlas: Dictionary = main.anatomy_tex.get(variant, {})
 	for t in LIMBS:
-		var sp := Sprite2D.new()
-		if t == "head":
-			sp.texture = main.head_tex
-			sp.scale = Vector2.ONE * (limbs[t].w / 64.0) * 1.15
-		else:
-			sp.texture = main.white_tex
-			sp.scale = Vector2(limbs[t].w, limbs[t].h)
-		sp.modulate = Color(cols[t])
-		sp.position = Vector2(LIMB_DEF[t].ox, LIMB_DEF[t].oy) * scale_f
-		add_child(sp)
-		parts[t] = sp
-	if parts.has("head"):
-		move_child(parts["head"], get_child_count() - 1)
-	# health bar
+		var root := Node2D.new()
+		add_child(root)
+		var pack := {}
+		# silhouette ring behind the part: the canvas bodies all carry a crisp
+		# dark 1px outline that separates limbs in a pile
+		var skin_tex: Texture2D = atlas[t].get("skin", null) if atlas.has(t) else null
+		if skin_tex != null:
+			var ol := Sprite2D.new()
+			ol.texture = skin_tex
+			ol.scale = Vector2((float(limbs[t].w) + 1.8) / float(skin_tex.get_width()),
+				(float(limbs[t].h) + 1.8) / float(skin_tex.get_height()))
+			ol.modulate = Color(0.05, 0.04, 0.06, 0.95)
+			root.add_child(ol)
+			pack["outline"] = ol
+		for layer in ["organ", "bone", "skin"]:
+			var tex: Texture2D = null
+			if atlas.has(t):
+				tex = atlas[t].get(layer, null)
+			if tex == null:
+				continue
+			var sp := Sprite2D.new()
+			sp.texture = tex
+			sp.scale = Vector2(float(limbs[t].w) / float(tex.get_width()), float(limbs[t].h) / float(tex.get_height()))
+			if layer != "organ":
+				var mat := ShaderMaterial.new()
+				mat.shader = main.hole_shader
+				sp.material = mat
+				sp.set_meta("holes", mat)
+			root.add_child(sp)
+			pack[layer] = sp
+		parts[t] = root
+		layers[t] = pack
+	# mouth: the small dark spot between and below the eyes
+	var mouth := Sprite2D.new()
+	mouth.texture = main.white_tex
+	mouth.modulate = Color("#6b3437")
+	mouth.scale = Vector2(2.6, 1.5)
+	mouth.position = Vector2(0, 4.6)
+	parts["head"].add_child(mouth)
+	# pupils sit on top of the skin, inside the bone sockets
+	for side in [-1.0, 1.0]:
+		var pupil := Sprite2D.new()
+		pupil.texture = main.white_tex
+		pupil.modulate = Color("#0d0d12")
+		pupil.scale = Vector2(1.44, 1.84)
+		pupil.position = Vector2(3.1 * side, 0.35)
+		parts["head"].add_child(pupil)
+		pupils.append(pupil)
 	bar_bg = Sprite2D.new()
 	bar_bg.texture = main.white_tex
 	bar_bg.scale = Vector2(20, 3)
@@ -706,9 +763,40 @@ func _build_render() -> void:
 	bar_fill.modulate = Color("#30d158")
 	bar_fill.position = Vector2(0, -46)
 	add_child(bar_fill)
-	if variant == "crawler":
-		for t in ["legL", "legR"]:
-			parts[t].visible = false
+
+
+func _tint_modulate(t: String, target: Color) -> Color:
+	var base := Color(ZCOL[variant][t]) if ZCOL[variant].has(t) else Color.WHITE
+	return Color(
+		clampf(target.r / maxf(base.r, 0.02), 0.0, 1.8),
+		clampf(target.g / maxf(base.g, 0.02), 0.0, 1.8),
+		clampf(target.b / maxf(base.b, 0.02), 0.0, 1.8),
+		1.0)
+
+
+func _push_holes(t: String, layer: String, hurt_after: bool) -> void:
+	var pack: Dictionary = layers.get(t, {})
+	if not pack.has(layer):
+		return
+	var sp: Sprite2D = pack[layer]
+	var mat: ShaderMaterial = sp.get_meta("holes", null) if sp.has_meta("holes") else null
+	if mat == null:
+		return
+	var local := Vector2(float(limbs[t].w), float(limbs[t].h))
+	var vecs: Array = []
+	for w in wound_list:
+		if w.region != t:
+			continue
+		var done: bool = (float(w.bone_hp) <= 0.0) if hurt_after else (float(w.skin_hp) <= 0.0)
+		if not done:
+			continue
+		if vecs.size() >= 6:
+			break
+		var uv := Vector2(0.5 + float(w.x) / local.x, 0.5 + float(w.y) / local.y)
+		vecs.append(Vector4(uv.x, uv.y, float(w.r) / local.x, float(w.r) / local.y))
+	mat.set_shader_parameter("hole_count", vecs.size())
+	mat.set_shader_parameter("holes", vecs)
+
 
 
 func _refresh_render() -> void:
@@ -721,9 +809,9 @@ func _refresh_render() -> void:
 	for t in LIMBS:
 		if not parts.has(t):
 			continue
-		var sp: Sprite2D = parts[t]
-		sp.visible = limbs[t].active
-		if not sp.visible:
+		var root: Node2D = parts[t]
+		root.visible = limbs[t].active
+		if not root.visible:
 			continue
 		var d: Dictionary = LIMB_DEF[t]
 		var pos := Vector2(float(d.ox) * scale_f, float(d.oy) * scale_f + bob * (0.5 if t != "head" else 1.0) + body_y + depth_offset)
@@ -745,37 +833,27 @@ func _refresh_render() -> void:
 		if is_climbing and (t == "legL" or t == "legR"):
 			rot += climb_side * 0.26 * sin(leg_phase * 0.85)
 		rot += float(limbs[t].kick) * 0.5
-		sp.position = pos
-		sp.rotation = rot
-		var col_t := _limb_color(t)
-		if t == "head" and skinless.has("head"):
-			col_t = Color(0.80, 0.72, 0.60)
-		sp.modulate = col_t
-	# one sprite per hole: dark tear -> bare bone -> organ underneath
-	for w in wound_list:
-		var node: Sprite2D = w.get("node", null)
-		if node == null:
-			continue
-		var t2: String = w.region
-		if not limbs[t2].active:
-			node.visible = false
-			continue
-		var host: Sprite2D = parts[t2]
-		node.visible = true
-		node.position = host.position + Vector2(float(w.x), float(w.y)).rotated(host.rotation)
-		node.rotation = host.rotation
-		var scale: float = clampf(float(w.r) / 13.0, 0.35, 1.6)
-		node.scale = Vector2(scale, scale)
-		if float(w.skin_hp) > 0.0:
-			node.texture = main.wound_skin_tex
-			node.modulate = Color(1, 1, 1, 0.95)
-		elif float(w.bone_hp) > 0.0:
-			node.texture = main.wound_bone_tex
-			node.modulate = Color(1, 1, 1, 1)
-		else:
-			node.texture = main.wound_organ_tex
-			node.modulate = Color(1, 1, 1, 1)
-	# bar
+		root.position = pos
+		root.rotation = rot
+		var pack: Dictionary = layers.get(t, {})
+		var bare: bool = skinless.has(t)
+		if pack.has("skin"):
+			var skin: Sprite2D = pack["skin"]
+			skin.visible = not bare
+			var col := _limb_color(t)
+			if hit_flash > 0.0:
+				col = Color("#f0c0b8")
+			elif bare:
+				col = Color("#a33b3b")
+			skin.modulate = _tint_modulate(t, col)
+		if pack.has("bone"):
+			pack["bone"].visible = not (t == "head" and float(regions[t].bone_hp) <= 0.0)
+		_push_holes(t, "skin", false)
+		_push_holes(t, "bone", true)
+	var show_pupils: bool = limbs["head"].active and not skinless.has("head") and float(regions["head"].bone_hp) > 0.0
+	for pupil in pupils:
+		pupil.visible = show_pupils
+	# health bar: 30x4 at y -46, hidden once the head is gone
 	if bar_bg != null:
 		var total := 0.0
 		var max_total := 0.0
@@ -789,14 +867,15 @@ func _refresh_render() -> void:
 		bar_fill.visible = show_bar
 		var by: float = (-20.0 if prone else -46.0) + depth_offset
 		bar_bg.position = Vector2(0, by)
-		bar_fill.position = Vector2(-10.0 + 10.0 * ratio, by)
-		bar_fill.scale = Vector2(20.0 * ratio, 3)
-		var col := Color("#30d158")
+		bar_bg.scale = Vector2(30, 4)
+		bar_fill.position = Vector2(-15.0 + 15.0 * ratio, by)
+		bar_fill.scale = Vector2(30.0 * ratio, 4)
+		var col2 := Color("#30d158")
 		if ratio <= 0.5:
-			col = Color("#ff9f0a")
+			col2 = Color("#ff9f0a")
 		if ratio <= 0.25:
-			col = Color("#ff453a")
-		bar_fill.modulate = col
+			col2 = Color("#ff453a")
+		bar_fill.modulate = col2
 
 
 
@@ -808,14 +887,21 @@ func become_corpse() -> void:
 	corpse_rot = PI * 0.5 * float(facing) + randf_range(-0.3, 0.3)
 	position.y += 6.0
 	for t in LIMBS:
-		if parts.has(t):
-			parts[t].visible = limbs[t].active
-			parts[t].modulate = parts[t].modulate.lerp(Color(0.24, 0.17, 0.15), 0.55)
-			parts[t].rotation = corpse_rot * 0.12 + randf_range(-0.2, 0.2)
-			parts[t].position.y += randf_range(2.0, 8.0)
+		if not parts.has(t):
+			continue
+		var root: Node2D = parts[t]
+		root.visible = limbs[t].active
+		root.rotation = corpse_rot * 0.12 + randf_range(-0.2, 0.2)
+		root.position.y += randf_range(2.0, 8.0)
+		if layers.has(t):
+			for layer in layers[t]:
+				var sp: Sprite2D = layers[t][layer]
+				sp.modulate = sp.modulate.lerp(Color(0.30, 0.22, 0.20), 0.5)
 	if bar_bg != null:
 		bar_bg.visible = false
 		bar_fill.visible = false
+	for st in stumps.values():
+		st.visible = false
 	if state_label != null:
 		state_label.visible = false
 	scale.x = float(facing)

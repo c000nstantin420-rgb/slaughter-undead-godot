@@ -12,7 +12,7 @@ const FLAME_SPREAD := 0.42
 const FLAME_BURN_MS := 9000.0
 const MELEE_RANGE := 56.0
 const DECAL_CAP := 320
-const GIB_CAP := 260
+const GIB_CAP := 110
 const PARTICLE_CAP := 240
 
 const WEAPONS := [
@@ -81,6 +81,9 @@ var white_tex: Texture2D
 var head_tex: Texture2D
 var wound_tex: Texture2D
 var shadow_tex: Texture2D
+var anatomy_tex := {}
+var stump_tex: Texture2D
+var hole_shader: Shader
 var wound_skin_tex: Texture2D
 var wound_bone_tex: Texture2D
 var wound_organ_tex: Texture2D
@@ -102,6 +105,9 @@ func _ready() -> void:
 	head_tex = _make_head()
 	wound_tex = _make_wound()
 	shadow_tex = _make_shadow()
+	hole_shader = load("res://shaders/limb_holes.gdshader")
+	stump_tex = _make_stump()
+	_load_anatomy()
 	wound_skin_tex = _make_wound_layer(Color(0.36, 0.05, 0.04), Color(0.20, 0.03, 0.03))
 	wound_bone_tex = _make_wound_layer(Color(0.72, 0.62, 0.50), Color(0.86, 0.80, 0.68))
 	wound_organ_tex = _make_wound_layer(Color(0.30, 0.04, 0.05), Color(0.62, 0.14, 0.16))
@@ -155,6 +161,18 @@ func _make_white() -> Texture2D:
 	return ImageTexture.create_from_image(img)
 
 
+func _load_anatomy() -> void:
+	for variant in ["normal", "tank", "sprint", "crawler"]:
+		var per_variant := {}
+		for t in ["head", "torso", "armL", "armR", "legL", "legR"]:
+			var layers := {}
+			for layer in ["skin", "bone", "organ"]:
+				var path := "res://assets/zombie/%s_%s_%s.png" % [variant, t, layer]
+				layers[layer] = load(path) if ResourceLoader.exists(path) else null
+			per_variant[t] = layers
+		anatomy_tex[variant] = per_variant
+
+
 func _make_head() -> Texture2D:
 	# white so the variant colour modulates it; sockets baked in
 	var img := Image.create(64, 64, false, Image.FORMAT_RGBA8)
@@ -196,6 +214,25 @@ func _make_wound_layer(rim: Color, core: Color) -> Texture2D:
 			if r <= edge:
 				var inner: float = 7.5 * (0.7 + 0.3 * sin(a * 4.0))
 				img.set_pixel(x, y, core if r <= inner else rim)
+	return ImageTexture.create_from_image(img)
+
+
+func _make_stump() -> Texture2D:
+	# severed cross-section: skin ring, dark flesh, white bone core
+	var img := Image.create(32, 32, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	for y in 32:
+		for x in 32:
+			var d: float = sqrt(pow(float(x) - 15.5, 2.0) + pow(float(y) - 15.5, 2.0)) / 15.0
+			if d <= 1.0:
+				var col := Color(0.42, 0.10, 0.10)
+				if d > 0.82:
+					col = Color(0.72, 0.30, 0.28)
+				elif d <= 0.34:
+					col = Color(0.94, 0.90, 0.80)
+				elif d <= 0.45:
+					col = Color(0.70, 0.10, 0.12)
+				img.set_pixel(x, y, col)
 	return ImageTexture.create_from_image(img)
 
 
@@ -433,15 +470,29 @@ func blood_burst(pos: Vector2, dir: float) -> void:
 	shake = maxf(shake, 2.6)
 
 
-func spawn_gib(t: String, pos: Vector2, dir: float, col: Color, gw: float, gh: float) -> void:
-	var s := Sprite2D.new()
-	s.texture = white_tex
-	s.modulate = col
-	s.scale = Vector2(gw, gh)
-	s.position = pos
-	s.z_index = 6
-	fx_root.add_child(s)
-	gibs.append({node = s, vx = dir * randf_range(2.0, 5.0), vy = randf_range(-4.5, -1.5), spin = randf_range(-0.25, 0.25), life = 6.0, gw = gw, gh = gh, grounded = false})
+func spawn_gib(t: String, pos: Vector2, dir: float, col: Color, gw: float, gh: float, variant: String = "normal") -> void:
+	# debris keeps the anatomy art and its outline, like the canvas limbs that
+	# lie around after a sever
+	var root := Node2D.new()
+	root.position = pos
+	root.z_index = 5
+	var tex: Texture2D = null
+	if anatomy_tex.has(variant) and anatomy_tex[variant].has(t):
+		tex = anatomy_tex[variant][t].get("skin", null)
+	if tex != null:
+		var sp := Sprite2D.new()
+		sp.texture = tex
+		sp.scale = Vector2(gw / float(tex.get_width()), gh / float(tex.get_height()))
+		root.add_child(sp)
+	else:
+		var sp2 := Sprite2D.new()
+		sp2.texture = white_tex
+		sp2.scale = Vector2(gw, gh)
+		sp2.modulate = col
+		root.add_child(sp2)
+	fx_root.add_child(root)
+	gibs.append({node = root, vx = dir * randf_range(1.2, 3.6), vy = randf_range(-5.0, -2.0),
+		spin = dir * randf_range(0.08, 0.24), life = 16.0, gw = gw, gh = gh, grounded = false})
 	if gibs.size() > GIB_CAP:
 		var g: Dictionary = gibs.pop_front()
 		if is_instance_valid(g.node):
@@ -526,6 +577,8 @@ func _particle(pos: Vector2, col: Color, size: float, life: float) -> Dictionary
 
 
 func add_hitmark(pos: Vector2, sever: bool) -> void:
+	if particles.size() > PARTICLE_CAP - 4:
+		return
 	var s := Sprite2D.new()
 	s.texture = white_tex
 	s.modulate = Color(1, 0.9, 0.85, 0.9) if not sever else Color(0.8, 0.05, 0.05)
