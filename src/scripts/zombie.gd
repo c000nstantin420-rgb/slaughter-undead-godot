@@ -335,6 +335,8 @@ func _update_motion(f: float) -> void:
 			position.x += away * minf(overlap, 2.0 * f)
 	else:
 		vx = 0.0 if stumble > 0.0 else dir_x * speed
+		# slight wander so a pack fans out instead of stacking on one pixel line
+		vx += sin(main.sim_time / 420.0 + leg_phase) * 0.22
 		if headless > 0.0:
 			vx += sin(main.sim_time / 95.0) * 0.8
 

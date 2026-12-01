@@ -14,8 +14,8 @@ var reload_fill: ColorRect
 var banner: Label
 var banner_timer := 0.0
 var fps_text: Label
-var stick_move: ColorRect
-var stick_aim: ColorRect
+var stick_move: Control
+var stick_aim: Control
 
 
 func _ready() -> void:
@@ -63,14 +63,13 @@ func _ready() -> void:
 
 	fps_text = _label(root, Vector2(700, 466), 11, Color(0.5, 0.48, 0.48))
 
-	stick_move = ColorRect.new()
-	stick_move.color = Color(0.9, 0.9, 0.95, 0.28)
-	stick_move.size = Vector2(46, 46)
+	stick_move = Control.new()
+	stick_move.set_script(load("res://scripts/stick.gd"))
 	stick_move.visible = false
 	root.add_child(stick_move)
-	stick_aim = ColorRect.new()
-	stick_aim.color = Color(1.0, 0.35, 0.3, 0.30)
-	stick_aim.size = Vector2(46, 46)
+	stick_aim = Control.new()
+	stick_aim.set_script(load("res://scripts/stick.gd"))
+	stick_aim.base_color = Color(1.0, 0.45, 0.4, 0.4)
 	stick_aim.visible = false
 	root.add_child(stick_aim)
 
@@ -97,9 +96,10 @@ func update_hud(p) -> void:
 
 
 func show_stick(is_aim: bool, origin: Vector2, vec: Vector2) -> void:
-	var knob: ColorRect = stick_aim if is_aim else stick_move
+	var knob: Control = stick_aim if is_aim else stick_move
 	knob.visible = true
-	knob.position = origin + vec * 46.0 - Vector2(23, 23)
+	knob.position = origin - knob.size * 0.5
+	knob.set_vec(vec)
 
 
 func hide_stick(is_aim: bool) -> void:

@@ -790,12 +790,12 @@ func _separate_zombies() -> void:
 		for j in range(i + 1, live.size()):
 			var b: Node = live[j]
 			var dx: float = b.position.x - a.position.x
-			var min_d: float = (a.w + b.w) * 0.42
-			if absf(dx) < min_d and absf(b.position.y - a.position.y) < 30.0:
+			var min_d: float = (a.w + b.w) * 0.62
+			if absf(dx) < min_d and absf(b.position.y - a.position.y) < 34.0:
 				var push: float = (min_d - absf(dx)) * 0.5
 				var dir: float = 1.0 if dx >= 0.0 else -1.0
-				a.position.x -= dir * push * 0.5
-				b.position.x += dir * push * 0.5
+				a.position.x -= dir * push * 0.6
+				b.position.x += dir * push * 0.6
 
 
 func _update_fx(delta: float) -> void:
