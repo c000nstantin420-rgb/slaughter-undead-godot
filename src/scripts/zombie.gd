@@ -81,10 +81,11 @@ var depth_scale := 1.0
 var depth_offset := 0.0
 var corpse_rot := 0.0
 var stand_off := 0.0
+var frozen := false
 var bar_bg: Sprite2D
 var bar_fill: Sprite2D
 var state_label: Label
-var wounds_ui: Array = []
+var wound_ui: Array = []
 
 
 func setup(p_main: Node, p_player: Node, p_variant: String, p_x: float) -> void:
@@ -117,6 +118,8 @@ func _ready() -> void:
 		}
 		wounds[t] = []
 	_build_render()
+	_init_anatomy()
+	_attach_wounds()
 	if variant == "crawler":
 		for t in ["legL", "legR"]:
 			limbs[t].active = false
@@ -143,48 +146,213 @@ func active_limbs() -> int:
 	return n
 
 
-func apply_damage(t: String, dmg: float, dir: float) -> void:
+const BONE_HP := {head = 120.0, torso = 420.0, armL = 40.0, armR = 40.0, legL = 48.0, legR = 48.0}
+const LOCAL_BONE := {head = 0.42, torso = 0.42, armL = 0.55, armR = 0.55, legL = 0.55, legR = 0.55}
+const ORGAN_HP := {brain = 26.0, leftLung = 24.0, rightLung = 24.0, heart = 34.0, liver = 28.0, stomach = 26.0, intestines = 38.0}
+const ORGAN_DEFS := {
+	head = [{id = "brain", x = 0.0, y = -0.5, rx = 4.3, ry = 3.2}],
+	torso = [
+		{id = "leftLung", x = -5.0, y = -6.0, rx = 2.7, ry = 4.1},
+		{id = "rightLung", x = 5.0, y = -6.0, rx = 2.7, ry = 4.1},
+		{id = "heart", x = -1.4, y = -1.5, rx = 2.6, ry = 3.1},
+		{id = "liver", x = 5.1, y = 1.7, rx = 3.2, ry = 2.5},
+		{id = "stomach", x = -4.3, y = 3.4, rx = 2.7, ry = 2.8},
+		{id = "intestines", x = 0.0, y = 8.0, rx = 6.2, ry = 2.7},
+	],
+}
+const ORGAN_COL := {
+	brain = "#c65d80", leftLung = "#8e3651", rightLung = "#8e3651", heart = "#e54a51",
+	liver = "#8f3039", stomach = "#d88a58", intestines = "#dfaa6e",
+}
+
+var regions := {}
+var organs := {}
+var wound_list: Array = []
+var organ_fail := {brain = 0.0, heart = 0.0, lungs = 0.0, abdomen = 0.0}
+var internal_bleed := 0.0
+var bleed_region := "torso"
+var skinless := {}
+
+
+func _init_anatomy() -> void:
+	for t in LIMBS:
+		regions[t] = {bone_hp = BONE_HP[t] * hp_mult, bone_max = BONE_HP[t] * hp_mult}
+	for t in ORGAN_DEFS:
+		for def in ORGAN_DEFS[t]:
+			organs[def.id] = {hp = ORGAN_HP[def.id] * hp_mult, max_hp = ORGAN_HP[def.id] * hp_mult}
+
+
+func _attach_wounds() -> void:
+	return
+
+
+func _wound_at(t: String, world_hit: Vector2, caliber: float) -> Dictionary:
+	var center := limb_pos(t)
+	var d: Dictionary = LIMB_DEF[t]
+	var max_r: float = maxf(1.2, minf(float(d.w), float(d.h)) * 0.46)
+	var r: float = clampf(caliber * 0.82, 1.35, max_r)
+	var lx: float = clampf(world_hit.x - center.x, -float(d.w) * 0.5 + r * 0.2, float(d.w) * 0.5 - r * 0.2)
+	var ly: float = clampf(world_hit.y - center.y, -float(d.h) * 0.5 + r * 0.2, float(d.h) * 0.5 - r * 0.2)
+	# merge into an existing hole when the shot lands in the same mess
+	for w in wound_list:
+		if w.region != t:
+			continue
+		var dist: float = sqrt(pow(float(w.x) - lx, 2.0) + pow(float(w.y) - ly, 2.0))
+		if dist <= (float(w.r) + r) * 0.56:
+			w.r = minf(max_r, maxf(float(w.r), r) + r * 0.22)
+			w.impacts = int(w.impacts) + 1
+			return w
+	var region: Dictionary = regions[t]
+	var bone_max: float = float(region.bone_max) * float(LOCAL_BONE[t]) * clampf(r / 2.4, 0.72, 1.5)
+	var w2 := {
+		region = t, x = lx, y = ly, r = r,
+		skin_hp = maxf(1.2, caliber * 0.72 * hp_mult), skin_max = maxf(1.2, caliber * 0.72 * hp_mult),
+		bone_hp = bone_max, bone_max = bone_max,
+		organ_id = "", impacts = 1,
+	}
+	wound_list.append(w2)
+	_bind_wound_node(w2)
+	return w2
+
+
+func _bind_wound_node(w: Dictionary) -> void:
+	if wound_ui.size() >= 10:
+		w["node"] = null
+		return
+	var sp := Sprite2D.new()
+	sp.texture = main.wound_tex
+	sp.visible = true
+	add_child(sp)
+	wound_ui.append(sp)
+	w["node"] = sp
+
+
+func _organs_along(t: String, hit_world: Vector2, dir: Vector2, blast: bool) -> Array:
+	var defs: Array = ORGAN_DEFS.get(t, [])
+	if defs.is_empty():
+		return []
+	if blast:
+		return defs.map(func(d): return d.id)
+	var center := limb_pos(t)
+	var d: Dictionary = LIMB_DEF[t]
+	var hits := []
+	for organ in defs:
+		var ox: float = center.x + float(organ.x)
+		var oy: float = center.y + float(organ.y)
+		var nx: float = (hit_world.x - ox) / float(organ.rx)
+		var ny: float = (hit_world.y - oy) / float(organ.ry)
+		if nx * nx + ny * ny <= 2.6:
+			hits.append({"id" = organ.id, "dist" = absf((ox - hit_world.x) * dir.x + (oy - hit_world.y) * dir.y)})
+	hits.sort_custom(func(a, b): return float(a.dist) < float(b.dist))
+	return hits.map(func(h): return h.id)
+
+
+func _damage_organ(id: String, dmg: float) -> float:
+	if not organs.has(id):
+		return 0.0
+	var o: Dictionary = organs[id]
+	if float(o.hp) <= 0.0 or dmg <= 0.0:
+		return 0.0
+	var dealt: float = minf(float(o.hp), dmg)
+	o.hp = maxf(0.0, float(o.hp) - dealt)
+	internal_bleed = maxf(internal_bleed, 900.0 if id == "brain" else (2400.0 if id == "heart" else 3200.0))
+	bleed_region = "head" if id == "brain" else "torso"
+	bleed_clock = 0.0
+	stumble = maxf(stumble, 280.0 if id == "brain" else 130.0)
+	if id == "brain" and float(o.hp) <= 0.0 and organ_fail.brain <= 0.0:
+		organ_fail.brain = 650.0
+	if id == "heart" and float(o.hp) <= 0.0 and organ_fail.heart <= 0.0:
+		organ_fail.heart = 2200.0
+	if id == "leftLung" or id == "rightLung":
+		if float(organs.leftLung.hp) <= 0.0 and float(organs.rightLung.hp) <= 0.0 and organ_fail.lungs <= 0.0:
+			organ_fail.lungs = 5200.0
+	if float(organs.intestines.hp) <= 0.0 and float(organs.liver.hp) <= 0.0 and organ_fail.abdomen <= 0.0:
+		organ_fail.abdomen = 6500.0
+	return dealt
+
+
+func apply_damage(t: String, dmg: float, dir: float, caliber: float = 3.2, hit_pos: Vector2 = Vector2.INF, blast: bool = false) -> void:
 	if dead or corpse_mode:
 		return
 	var lb: Dictionary = limbs[t]
 	if not lb.active:
 		return
-	var eff: float = dmg * LIMB_DEF[t].mult
-	lb.hp -= eff
+	if hit_pos == Vector2.INF:
+		hit_pos = limb_pos(t)
+	if t == "head":
+		dmg *= 1.25
+	var cal: float = clampf(caliber if caliber > 0.0 else 3.2, 1.2, 14.0)
+	var wound := _wound_at(t, hit_pos, cal)
+	var dir_v := Vector2(dir, 0.0)
+	var organ_hits := _organs_along(t, hit_pos, dir_v, blast)
+	if not organ_hits.is_empty():
+		wound.organ_id = organ_hits[0]
+	var region: Dictionary = regions[t]
+	var bone_broken_before: bool = float(wound.bone_hp) <= 0.0
+
+	# skin first, only what is left over reaches bone
+	var skin_absorbed: float = minf(dmg, float(wound.skin_hp))
+	wound.skin_hp = maxf(0.0, float(wound.skin_hp) - skin_absorbed)
+	var energy: float = dmg - skin_absorbed
+	if skin_absorbed > 0.0 and float(wound.skin_hp) <= 0.0:
+		main.spawn_skin_frag(hit_pos, dir, _limb_color(t), 1.0)
+		main.blood_spray(hit_pos, dir, 0.9)
+	var bone_damage := 0.0
+	if not bone_broken_before and float(region.bone_hp) > 0.0:
+		var bone_factor: float = clampf(0.72 + cal * 0.025, 0.72, 1.8)
+		var bone_power: float = energy * bone_factor
+		bone_damage = minf(float(wound.bone_hp), bone_power)
+		wound.bone_hp = maxf(0.0, float(wound.bone_hp) - bone_damage)
+		region.bone_hp = maxf(0.0, float(region.bone_hp) - minf(float(region.bone_hp), bone_power))
+		energy = maxf(0.0, energy - bone_damage)
+	elif bone_broken_before and float(region.bone_hp) > 0.0:
+		var propagation: float = energy * (0.72 if blast else 0.55)
+		region.bone_hp = maxf(0.0, float(region.bone_hp) - minf(float(region.bone_hp), propagation))
+	var local_bone_broken: bool = float(wound.bone_hp) <= 0.0
+	var bone_broken: bool = local_bone_broken or float(region.bone_hp) <= 0.0
+	if not bone_broken_before and local_bone_broken:
+		main.spawn_bone_chips(hit_pos, dir)
+		main.shake = maxf(main.shake, 2.4)
+	if t == "head" and float(region.bone_hp) <= 0.0 and not skinless.has("head"):
+		# skull gone: the face cannot hang on the skin anymore
+		skinless["head"] = true
+		for w in wound_list:
+			if w.region == "head":
+				w.skin_hp = 0.0
+		main.spawn_skin_frag(hit_pos, dir, _limb_color("head"), 1.6)
+	var organ_damage := 0.0
+	if bone_broken and not organ_hits.is_empty() and energy > 0.0:
+		if blast:
+			var each: float = (energy * 0.7) / float(organ_hits.size())
+			for id in organ_hits:
+				organ_damage += _damage_organ(id, each)
+		else:
+			organ_damage = _damage_organ(organ_hits[0], energy * 0.88)
+		for id in organ_hits:
+			main.spawn_organ_gib(hit_pos, dir, Color(ORGAN_COL.get(id, "#b03a30")), id)
+	# skeleton is the structure: broken bone severs appendages and the head
+	var appendage: bool = t in ["armL", "armR", "legL", "legR"]
+	if float(region.bone_hp) <= 0.0 or (appendage and local_bone_broken):
+		sever(t, dir)
+		return
+	# what is left chews through the limb tissue
+	var factor: float = 0.14 if t == "head" else (0.28 if t == "torso" else 0.52)
+	var limb_damage: float = dmg * factor
+	if float(region.bone_hp) > 0.0:
+		limb_damage = minf(limb_damage, maxf(0.0, float(lb.hp) - 0.5) / float(LIMB_DEF[t].mult))
+	lb.hp = float(lb.hp) - limb_damage * float(LIMB_DEF[t].mult)
+	lb.kick = clampf(float(lb.kick) + dir * 0.45, -0.7, 0.7)
 	hit_flash = 6.0
 	hit_since_spawn += 1
-	lb.kick = clampf(lb.kick + dir * 0.45, -0.7, 0.7)
-	var p := limb_pos(t)
-	_add_wound(t, p, float(LIMB_DEF[t].w) * 0.22)
-	main.blood_spray(p, dir, 1.0)
-	main.add_hitmark(p, false)
-	if lb.hp <= 0.0:
-		var weak: bool = eff < lb.max_hp * 0.25
+	main.add_hitmark(hit_pos, false)
+	if float(lb.hp) <= 0.0:
+		var weak: bool = limb_damage * float(LIMB_DEF[t].mult) < float(lb.max_hp) * 0.25
 		if weak and not lb.hanging and t != "head" and t != "torso":
 			lb.hp = 0.5
 			lb.hanging = true
 			lb.hang_timer = 0.26 + randf() * 0.24
 		else:
 			sever(t, dir)
-
-
-func _add_wound(t: String, world_pos: Vector2, r: float) -> void:
-	var arr: Array = wounds[t]
-	var center := limb_pos(t)
-	if wounds_ui.size() < 6:
-		var wnode := Sprite2D.new()
-		wnode.texture = main.wound_tex
-		wnode.visible = false
-		add_child(wnode)
-		wounds_ui.append(wnode)
-	arr.append({
-		x = clampf(world_pos.x - center.x, -limbs[t].w * 0.4, limbs[t].w * 0.4),
-		y = clampf(world_pos.y - center.y, -limbs[t].h * 0.4, limbs[t].h * 0.4),
-		r = clampf(r, 1.4, 4.2),
-		seed = randf() * 10.0,
-	})
-	if arr.size() > 5:
-		arr.pop_front()
 
 
 func sever(t: String, dir: float) -> void:
@@ -234,7 +402,7 @@ func _physics_process(delta: float) -> void:
 			main.spawn_flame_puff(position + Vector2(randf_range(-9, 9), randf_range(-38, 2)))
 			var t: String = LIMBS[randi() % LIMBS.size()]
 			if limbs[t].active:
-				apply_damage(t, 4.8 * 0.3, 0.0)
+				apply_damage(t, 4.8 * 0.3, 0.0, 1.1)
 
 
 func _update_state(f: float, delta: float) -> bool:
@@ -270,6 +438,18 @@ func _update_state(f: float, delta: float) -> bool:
 			main.kill_zombie(self)
 			return true
 
+	internal_bleed = maxf(0.0, internal_bleed - ms)
+	for key in ["brain", "heart", "lungs", "abdomen"]:
+		if float(organ_fail[key]) <= 0.0:
+			continue
+		organ_fail[key] = maxf(0.0, float(organ_fail[key]) - ms)
+		stumble = maxf(stumble, minf(100.0, ms))
+		if float(organ_fail[key]) <= 0.0:
+			if key == "brain" or not limbs["head"].active:
+				main.kill_zombie(self)
+				return true
+			stumble = maxf(stumble, 120.0)
+
 	var legs := (1 if limbs["legL"].active else 0) + (1 if limbs["legR"].active else 0)
 	var arms := (1 if limbs["armL"].active else 0) + (1 if limbs["armR"].active else 0)
 	immobile = legs == 0 and arms == 0
@@ -302,11 +482,40 @@ func _update_state(f: float, delta: float) -> bool:
 	if headless > 0.0:
 		state = "HEADLESS"
 		speed = (crawl_speed * 0.85) if prone else (base_speed * 0.9)
+	speed *= _organ_speed_factor()
 	if is_climbing:
 		_update_climb(f)
 		if is_climbing:
 			return false
 	return false
+
+
+func _update_visuals_only() -> void:
+	var cam_x: float = main.camera.position.x if main.camera != null else position.x
+	visible = absf(position.x - cam_x) < 540.0
+	if visible:
+		_refresh_render()
+
+
+func _organ_speed_factor() -> float:
+	var factor := 1.0
+	var heart_r: float = float(organs.heart.hp) / maxf(1.0, float(organs.heart.max_hp))
+	if heart_r < 0.65:
+		factor *= 0.78
+	if heart_r < 0.3:
+		factor *= 0.72
+	var lungs_r: float = (float(organs.leftLung.hp) + float(organs.rightLung.hp)) / maxf(1.0, float(organs.leftLung.max_hp) + float(organs.rightLung.max_hp))
+	if lungs_r < 0.7:
+		factor *= 0.76
+	if lungs_r < 0.35:
+		factor *= 0.7
+	var gut_r: float = float(organs.intestines.hp) / maxf(1.0, float(organs.intestines.max_hp))
+	var liver_r: float = float(organs.liver.hp) / maxf(1.0, float(organs.liver.max_hp))
+	if gut_r < 0.45 or liver_r < 0.45:
+		factor *= 0.84
+	if float(organ_fail.brain) > 0.0:
+		factor *= 0.35
+	return maxf(0.18, factor)
 
 
 func _update_motion(f: float) -> void:
@@ -319,6 +528,11 @@ func _update_motion(f: float) -> void:
 		facing = -1
 	var dir_x := facing
 
+	if frozen:
+		vx = 0.0
+		vy = 0.0
+		_update_visuals_only()
+		return
 	if dist < MELEE_RANGE and attack_cd <= 0.0 and not immobile:
 		_attack()
 
@@ -533,25 +747,34 @@ func _refresh_render() -> void:
 		rot += float(limbs[t].kick) * 0.5
 		sp.position = pos
 		sp.rotation = rot
-		sp.modulate = _limb_color(t)
-	# wound overlays follow their limb
-	for t in LIMBS:
-		var arr: Array = wounds[t]
-		var i := 0
-		for wd in arr:
-			if i >= wounds_ui.size():
-				break
-			var wnode: Sprite2D = wounds_ui[i]
-			if not limbs[t].active:
-				wnode.visible = false
-				i += 1
-				continue
-			wnode.visible = true
-			var host: Sprite2D = parts[t]
-			wnode.global_position = host.global_position + Vector2(float(wd.x), float(wd.y)).rotated(host.rotation)
-			wnode.rotation = host.rotation
-			wnode.scale = Vector2.ONE * (float(wd.r) / 16.0)
-			i += 1
+		var col_t := _limb_color(t)
+		if t == "head" and skinless.has("head"):
+			col_t = Color(0.80, 0.72, 0.60)
+		sp.modulate = col_t
+	# one sprite per hole: dark tear -> bare bone -> organ underneath
+	for w in wound_list:
+		var node: Sprite2D = w.get("node", null)
+		if node == null:
+			continue
+		var t2: String = w.region
+		if not limbs[t2].active:
+			node.visible = false
+			continue
+		var host: Sprite2D = parts[t2]
+		node.visible = true
+		node.position = host.position + Vector2(float(w.x), float(w.y)).rotated(host.rotation)
+		node.rotation = host.rotation
+		var scale: float = clampf(float(w.r) / 13.0, 0.35, 1.6)
+		node.scale = Vector2(scale, scale)
+		if float(w.skin_hp) > 0.0:
+			node.texture = main.wound_skin_tex
+			node.modulate = Color(1, 1, 1, 0.95)
+		elif float(w.bone_hp) > 0.0:
+			node.texture = main.wound_bone_tex
+			node.modulate = Color(1, 1, 1, 1)
+		else:
+			node.texture = main.wound_organ_tex
+			node.modulate = Color(1, 1, 1, 1)
 	# bar
 	if bar_bg != null:
 		var total := 0.0

@@ -81,6 +81,9 @@ var white_tex: Texture2D
 var head_tex: Texture2D
 var wound_tex: Texture2D
 var shadow_tex: Texture2D
+var wound_skin_tex: Texture2D
+var wound_bone_tex: Texture2D
+var wound_organ_tex: Texture2D
 var blood_textures: Array[Texture2D] = []
 var zombies: Array = []
 var corpses: Array = []
@@ -99,6 +102,9 @@ func _ready() -> void:
 	head_tex = _make_head()
 	wound_tex = _make_wound()
 	shadow_tex = _make_shadow()
+	wound_skin_tex = _make_wound_layer(Color(0.36, 0.05, 0.04), Color(0.20, 0.03, 0.03))
+	wound_bone_tex = _make_wound_layer(Color(0.72, 0.62, 0.50), Color(0.86, 0.80, 0.68))
+	wound_organ_tex = _make_wound_layer(Color(0.30, 0.04, 0.05), Color(0.62, 0.14, 0.16))
 	for i in 6:
 		blood_textures.append(_make_splat(48 + i * 6))
 	world = Node2D.new()
@@ -174,6 +180,22 @@ func _make_head() -> Texture2D:
 				var py: float = float(y) - (32.5 + 1.2)
 				if sqrt(px * px / 5.0 + py * py / 7.0) <= 1.0:
 					img.set_pixel(x, y, Color(0.06, 0.06, 0.08, 1.0))
+	return ImageTexture.create_from_image(img)
+
+
+func _make_wound_layer(rim: Color, core: Color) -> Texture2D:
+	var img := Image.create(32, 32, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	for y in 32:
+		for x in 32:
+			var dx: float = float(x) - 15.5
+			var dy: float = float(y) - 15.5
+			var a: float = atan2(dy, dx)
+			var r: float = sqrt(dx * dx + dy * dy)
+			var edge: float = 12.5 * (0.80 + 0.20 * sin(a * 3.0) + 0.06 * sin(a * 7.0))
+			if r <= edge:
+				var inner: float = 7.5 * (0.7 + 0.3 * sin(a * 4.0))
+				img.set_pixel(x, y, core if r <= inner else rim)
 	return ImageTexture.create_from_image(img)
 
 
@@ -426,6 +448,46 @@ func spawn_gib(t: String, pos: Vector2, dir: float, col: Color, gw: float, gh: f
 			g.node.queue_free()
 
 
+func spawn_skin_frag(pos: Vector2, dir: float, col: Color, amount: float) -> void:
+	for i in maxi(2, int(4.0 * amount)):
+		var p := _particle(pos, col, randf_range(1.8, 3.4), randf_range(0.5, 1.1))
+		p["vx"] = dir * randf_range(1.0, 4.5) + randf_range(-1.0, 1.0)
+		p["vy"] = randf_range(-4.0, -0.8)
+	if randf() < 0.5:
+		add_decal(pos.x + randf_range(-8, 8), GROUND_Y, 4.0 + randf() * 4.0)
+
+
+func spawn_bone_chips(pos: Vector2, dir: float) -> void:
+	for i in 7:
+		var p := _particle(pos, Color(0.88, 0.83, 0.72), randf_range(1.4, 2.6), randf_range(0.6, 1.2))
+		p["vx"] = dir * randf_range(1.5, 5.0) + randf_range(-1.2, 1.2)
+		p["vy"] = randf_range(-5.0, -1.5)
+	shake = maxf(shake, 2.2)
+
+
+func spawn_organ_gib(pos: Vector2, dir: float, col: Color, id: String) -> void:
+	var size := 3.0
+	match id:
+		"brain": size = 4.4
+		"heart": size = 3.4
+		"intestines": size = 4.8
+		_: size = 3.0
+	var s := Sprite2D.new()
+	s.texture = white_tex
+	s.modulate = col
+	s.scale = Vector2(size, size * randf_range(0.7, 1.1))
+	s.position = pos
+	s.z_index = 6
+	fx_root.add_child(s)
+	gibs.append({node = s, vx = dir * randf_range(1.5, 4.5), vy = randf_range(-5.0, -1.8),
+		spin = randf_range(-0.3, 0.3), life = 8.0, gw = size, gh = size, grounded = false})
+	if gibs.size() > GIB_CAP:
+		var g: Dictionary = gibs.pop_front()
+		if is_instance_valid(g.node):
+			g.node.queue_free()
+	blood_burst(pos, dir)
+
+
 func spawn_money(pos: Vector2) -> void:
 	for i in (1 + randi() % 3):
 		var bill := Polygon2D.new()
@@ -616,7 +678,7 @@ func _chainsaw_strike(w: Dictionary) -> void:
 				var dmg := float(w.dmg)
 				if t == "head":
 					dmg *= HEAD_DAMAGE_MULT
-				z.apply_damage(t, dmg, signf(cos(a)))
+				z.apply_damage(t, dmg, signf(cos(a)), 10.0, z.limb_pos(t))
 				hits += 1
 				parts_hit += 1
 	if hits > 0:
@@ -642,7 +704,7 @@ func _flame_spray() -> void:
 		z.burning = FLAME_BURN_MS
 		for t in ["torso", "head", "armL", "armR"]:
 			if z.limbs[t].active and randf() < 0.5:
-				z.apply_damage(t, 3.0, signf(d.x))
+				z.apply_damage(t, 3.0, signf(d.x), 1.4, z.limb_pos(t))
 
 
 func throw_grenade() -> void:
@@ -656,7 +718,10 @@ func throw_grenade() -> void:
 	})
 
 
-func explode(pos: Vector2, radius: float, dmg: float) -> void:
+func explode(pos: Vector2, radius: float, scale: float) -> void:
+	# ported from WeaponSystem.explode: every limb of every body takes
+	# (260 * falloff^0.55 + 20) * scale, with a wide blast caliber
+	shake = maxf(shake, 10.0)
 	for z in zombies:
 		if z.dead:
 			continue
@@ -664,21 +729,24 @@ func explode(pos: Vector2, radius: float, dmg: float) -> void:
 		var dist: float = d.length()
 		if dist > radius:
 			continue
-		var falloff: float = clampf(1.0 - dist / radius, 0.45, 1.0)
-		# blast pressure hits every limb at once – no random limb lottery, a rocket
-		# at the feet has to take the body apart
-		for t in ["torso", "head", "armL", "armR", "legL", "legR"]:
+		var falloff: float = maxf(0.0, 1.0 - dist / radius)
+		var force: float = 0.6 + falloff * 1.6
+		if dist > 0.0:
+			z.vx += (d.x / dist) * force * 3.0
+			z.vy += (d.y / dist) * force * 1.2 - 1.2
+		var dmg: float = (260.0 * pow(falloff, 0.55) + 20.0) * scale
+		var nx: float = (d.x / dist) if dist > 0.0 else 1.0
+		for t in ["head", "torso", "armL", "armR", "legL", "legR"]:
 			if not z.limbs[t].active:
 				continue
-			var mult: float = 1.25 if t == "torso" else 0.75
-			z.apply_damage(t, dmg * falloff * mult, signf(d.x))
-	shake = maxf(shake, 9.0)
+			z.apply_damage(t, dmg, nx, 8.0 + falloff * 4.0, z.limb_pos(t), true)
+		z.hit_flash = 8.0
 	for i in 26:
 		var p := _particle(pos, Color(1.0, 0.6 + randf() * 0.3, 0.15), randf_range(3.0, 7.0), randf_range(0.35, 0.7))
 		p["vx"] = randf_range(-6, 6)
 		p["vy"] = randf_range(-7, 2)
 	for i in 8:
-		add_decal(pos.x + randf_range(-30, 30), GROUND_Y, 9.0 + randf() * 12.0)
+		add_decal(pos.x + randf_range(-30, 30), GROUND_Y, 9.0 + randf_range(0.0, 12.0))
 
 
 # ---------------------------------------------------------------- projectiles
@@ -695,19 +763,19 @@ func update_projectiles(delta: float) -> void:
 			if p.get("grenade", false):
 				p.vy += 0.35
 				if p.pos.y >= GROUND_Y - 4.0:
-					explode(p.pos, 112.0, 150.0)
+					explode(p.pos, 110.0, 1.11)
 					dead = true
 					break
 			if _hit_wall(p.pos):
 				if p.get("rocket", false):
-					explode(p.pos, 110.0, 120.0)
+					explode(p.pos, 110.0, 1.25)
 				elif p.get("grenade", false):
-					explode(p.pos, 112.0, 150.0)
+					explode(p.pos, 110.0, 1.11)
 				dead = true
 				break
 			if _hit_bodies(p):
 				if p.get("rocket", false):
-					explode(p.pos, 110.0, 120.0)
+					explode(p.pos, 110.0, 1.25)
 					dead = true
 					break
 				if int(p.pierce) <= 0:
@@ -781,7 +849,7 @@ func _hit_bodies(p: Dictionary) -> bool:
 	var dmg: float = float(p.dmg)
 	if best_t == "head":
 		dmg *= HEAD_DAMAGE_MULT
-	best_z.apply_damage(best_t, dmg, signf(p.vx))
+	best_z.apply_damage(best_t, dmg, signf(p.vx), float(p.caliber), p.pos)
 	player_hitstop(1)
 	return true
 
@@ -1086,8 +1154,17 @@ func _push_state() -> void:
 		"gibs": gibs.size(), "decals": decals.size(), "corpses": corpses.size(),
 		"projectiles": projectiles.size(), "particles": particles.size(),
 		"target": _nearest_target_viewport(),
+		"wounds": _count_wounds(),
 	}
 	JavaScriptBridge.eval("window.__game=%s;" % JSON.stringify(data), true)
+
+
+func _count_wounds() -> int:
+	var n := 0
+	for z in zombies:
+		if is_instance_valid(z) and not z.dead:
+			n += z.wound_list.size()
+	return n
 
 
 func _nearest_target_viewport() -> Array:
@@ -1097,10 +1174,24 @@ func _nearest_target_viewport() -> Array:
 	for z in zombies:
 		if not is_instance_valid(z) or z.dead:
 			continue
+		if z.frozen:
+			var head0: Vector2 = z.limb_pos("torso") if z.limbs["torso"].active else z.position
+			var vp0: Vector2 = xf * head0
+			return [round(vp0.x * 10.0) / 10.0, round(vp0.y * 10.0) / 10.0, 0.0]
 		var d: float = absf(z.position.x - player.position.x)
+		if d < 55.0:
+			continue
 		if d < best_d:
 			best_d = d
 			best = z
+	if best == null:
+		for z in zombies:
+			if not is_instance_valid(z) or z.dead:
+				continue
+			var d2: float = absf(z.position.x - player.position.x)
+			if d2 < best_d:
+				best_d = d2
+				best = z
 	if best == null:
 		return []
 	var head: Vector2 = best.limb_pos("torso") if best.limbs["torso"].active else best.position
@@ -1123,6 +1214,35 @@ func _on_js_cmd(args: Array) -> void:
 			player.invuln_until = 1e12
 		"weapon":
 			select_weapon(int(arg))
+		"dummy":
+			var dz := Node2D.new()
+			dz.set_script(load("res://scripts/zombie.gd"))
+			dz.setup(self, player, "normal", player.position.x + 170.0)
+			zombies_root.add_child(dz)
+			zombies.append(dz)
+			dz.frozen = true
+			dz.position = Vector2(player.position.x + 170.0, GROUND_Y - dz.h * 0.5)
+		"demo_gore":
+			var gz := Node2D.new()
+			gz.set_script(load("res://scripts/zombie.gd"))
+			gz.setup(self, player, "normal", player.position.x + 150.0)
+			zombies_root.add_child(gz)
+			zombies.append(gz)
+			gz.frozen = true
+			gz.position = Vector2(player.position.x + 150.0, GROUND_Y - gz.h * 0.5)
+			# three stages side by side: skin torn, bone exposed, organ opened
+			var torso: Vector2 = gz.limb_pos("torso")
+			var w: Dictionary = gz._wound_at("torso", torso, 6.0)
+			w.skin_hp = 0.0
+			w.bone_hp = w.bone_max * 0.4
+			var arm: Vector2 = gz.limb_pos("armL")
+			var w2: Dictionary = gz._wound_at("armL", arm, 5.0)
+			w2.skin_hp = 0.0
+			w2.bone_hp = 0.0
+			var head: Vector2 = gz.limb_pos("head")
+			var w3: Dictionary = gz._wound_at("head", head, 4.0)
+			w3.skin_hp = 0.0
+			w3.bone_hp = w3.bone_max * 0.5
 		"clear":
 			for z in zombies:
 				if is_instance_valid(z) and not z.dead:

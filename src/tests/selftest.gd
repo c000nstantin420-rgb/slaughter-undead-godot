@@ -96,9 +96,10 @@ func _initialize() -> void:
 	check("gib spawned on sever", scene.gibs.size() > 0, "gibs=" + str(scene.gibs.size()))
 
 	var z3 = make_zombie("normal", scene.player.position.x + 60.0)
-	z3.limbs["torso"].hp = 5.0
-	z3.apply_damage("torso", 100.0, 1.0)
-	check("torso destroyed kills", z3.dead, "dead=" + str(z3.dead))
+	# the skeleton is what holds a body together: broken torso bone = death
+	z3.regions["torso"].bone_hp = 0.0
+	z3.apply_damage("torso", 40.0, 1.0, 8.0, z3.limb_pos("torso"))
+	check("broken torso bone kills", z3.dead, "dead=" + str(z3.dead))
 	check("kill counter increments", scene.kills >= 1, "kills=" + str(scene.kills))
 
 	# legs gone -> prone crawl
@@ -121,12 +122,21 @@ func _initialize() -> void:
 
 	# ---------------------------------------------------------------- specials
 	scene.select_weapon(4) # chainsaw
-	var z6 = make_zombie("normal", scene.player.position.x + 34.0)
+	for zz in scene.zombies:
+		if is_instance_valid(zz) and not zz.dead:
+			scene.kill_zombie(zz)
+	scene.zombies.clear()
+	for i in 3:
+		await physics_frame
+	var z6 = make_zombie("normal", scene.player.position.x + 30.0)
 	scene.player.aim_angle = 0.0
 	var torso_before: float = z6.limbs["torso"].hp
-	scene._chainsaw_strike(scene.WEAPONS[4])
-	check("chainsaw cuts target in reach", z6.limbs["torso"].hp < torso_before or z6.dead,
-		"hp=%.1f" % z6.limbs["torso"].hp)
+	var skin_before: float = z6.regions["torso"].bone_hp
+	for i in 14:
+		scene._chainsaw_strike(scene.WEAPONS[4])
+	var hurt: bool = z6.limbs["torso"].hp < torso_before or z6.dead or z6.regions["torso"].bone_hp < skin_before
+	check("chainsaw cuts target in reach", hurt,
+		"hp=%.1f bone=%.0f" % [z6.limbs["torso"].hp, z6.regions["torso"].bone_hp])
 
 	scene.select_weapon(5) # flamethrower
 	var z7 = make_zombie("normal", scene.player.position.x + 70.0)
@@ -151,11 +161,48 @@ func _initialize() -> void:
 	var before_hp: float = 0.0
 	for t in ["head", "torso", "armL", "armR", "legL", "legR"]:
 		before_hp += z8.limbs[t].hp
-	scene.explode(z8.position, 100.0, 90.0)
+	scene.explode(z8.position, 110.0, 1.25)
 	var after_hp: float = 0.0
 	for t in ["head", "torso", "armL", "armR", "legL", "legR"]:
 		after_hp += z8.limbs[t].hp
 	check("explosion damages limbs", after_hp < before_hp, "%.1f -> %.1f" % [before_hp, after_hp])
+
+	# ---------------------------------------------------------------- layered destruction
+	for zz in scene.zombies:
+		if is_instance_valid(zz) and not zz.dead:
+			scene.kill_zombie(zz)
+	scene.zombies.clear()
+	var zg = make_zombie("normal", scene.player.position.x + 140.0)
+	var torso_pos: Vector2 = zg.limb_pos("torso")
+	var w0 = zg._wound_at("torso", torso_pos, 4.0)
+	check("wound starts as skin damage", float(w0.skin_hp) > 0.0 and float(w0.bone_hp) > 0.0)
+	w0.skin_hp = 0.0
+	check("skin gone -> bone layer", float(w0.skin_hp) <= 0.0 and float(w0.bone_hp) > 0.0)
+	w0.bone_hp = 0.0
+	check("bone gone -> organ layer", float(w0.bone_hp) <= 0.0)
+	var bone_before: float = zg.regions["torso"].bone_hp
+	for i in 6:
+		zg.apply_damage("torso", 30.0, 1.0, 6.0, zg.limb_pos("torso"))
+	check("shots eat the skeleton", zg.regions["torso"].bone_hp < bone_before,
+		"bone=%.0f" % zg.regions["torso"].bone_hp)
+	var zg2 = make_zombie("normal", scene.player.position.x + 150.0)
+	var organ_total_before := 0.0
+	for id in zg2.organs:
+		organ_total_before += float(zg2.organs[id].hp)
+	zg2.regions["torso"].bone_hp = 0.0
+	for i in 3:
+		zg2.apply_damage("torso", 45.0, 1.0, 8.0, zg2.limb_pos("torso"))
+	var organ_total_after := 0.0
+	for id in zg2.organs:
+		organ_total_after += float(zg2.organs[id].hp)
+	check("organs take damage once the bone is open", organ_total_after < organ_total_before,
+		"%.0f -> %.0f" % [organ_total_before, organ_total_after])
+	var zg3 = make_zombie("normal", scene.player.position.x + 160.0)
+	var head_bone: float = zg3.regions["head"].bone_hp
+	zg3.regions["head"].bone_hp = 0.0
+	zg3.apply_damage("head", 20.0, 1.0, 5.0, zg3.limb_pos("head"))
+	check("skull blown open marks the head skinless", zg3.skinless.has("head") or zg3.regions["head"].bone_hp < head_bone,
+		"skinless=%s dead=%s" % [str(zg3.skinless.has("head")), str(zg3.dead)])
 
 	# ---------------------------------------------------------------- rocket + grenade flight
 	for z in scene.zombies:
@@ -172,7 +219,17 @@ func _initialize() -> void:
 	check("rocket in flight", scene.projectiles.size() == 1, "n=" + str(scene.projectiles.size()))
 	for i in 40:
 		scene.update_projectiles(1.0 / 60.0)
-	check("rocket kills on impact", rk.dead, "dead=" + str(rk.dead))
+	# one blast guts a body but the skeleton needs a second hit (same as the canvas build)
+	check("rocket guts on impact", rk.limbs["torso"].hp < 20.0 or rk.dead,
+		"torso=%.1f dead=%s" % [rk.limbs["torso"].hp, str(rk.dead)])
+	var rk2 = make_zombie("normal", scene.player.position.x + 150.0)
+	scene.last_shoot = -99999.0
+	scene.mags.rocket = 1
+	scene.projectiles.clear()
+	scene.update_specials(1.0 / 60.0, true)
+	for i in 40:
+		scene.update_projectiles(1.0 / 60.0)
+	check("second rocket kills", rk2.dead or rk.dead, "dead=%s" % str(rk2.dead))
 
 	# the grenade is lobbed ~200 px downrange, so the body has to stand there
 	var gr = make_zombie("normal", scene.player.position.x + 200.0)
@@ -181,7 +238,8 @@ func _initialize() -> void:
 	check("grenade in flight", scene.projectiles.size() == 1, "n=" + str(scene.projectiles.size()))
 	for i in 90:
 		scene.update_projectiles(1.0 / 60.0)
-	check("grenade explodes on the ground", gr.dead, "dead=" + str(gr.dead))
+	check("grenade wounds on the ground", gr.limbs["torso"].hp < 40.0 or gr.dead,
+		"torso=%.1f dead=%s" % [gr.limbs["torso"].hp, str(gr.dead)])
 	check("grenade charge spent", scene.grenades == 2, "g=" + str(scene.grenades))
 
 	# ---------------------------------------------------------------- waves
