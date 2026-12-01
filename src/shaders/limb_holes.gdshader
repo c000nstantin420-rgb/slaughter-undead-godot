@@ -10,9 +10,9 @@ uniform vec4 outline_color : source_color = vec4(0.04, 0.03, 0.05, 1.0);
 uniform float outline_width : hint_range(0.0, 6.0) = 0.0;
 
 void fragment() {
-	// COLOR already carries the node's modulate; keep it so charring, hit flashes
-	// and blood tint still work through this shader
-	vec4 vcol = COLOR;
+	// MODULATE carries the node's modulate (charring, hit flash, blood tint);
+	// COLOR already includes the texture, so sample once and tint once
+	vec4 vcol = MODULATE;
 	vec4 tex = texture(TEXTURE, UV);
 	tex *= vcol;
 	if (hole_count > 0) {
