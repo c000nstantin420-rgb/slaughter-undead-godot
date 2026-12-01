@@ -1,0 +1,1034 @@
+extends Node2D
+## Slaughter Undead — Godot rebuild of the canvas game.
+## Owns the run state, waves, weapons and all the gore.
+
+const GROUND_Y := 447.0
+const LEVEL_W := 9315.0
+const ZOMBIE_CAP := 70
+const RELOAD_MS := 1000.0
+const HEAD_DAMAGE_MULT := 1.25
+const FLAME_RANGE := 176.0
+const FLAME_SPREAD := 0.42
+const FLAME_BURN_MS := 9000.0
+const MELEE_RANGE := 56.0
+const DECAL_CAP := 1400
+const GIB_CAP := 260
+const PARTICLE_CAP := 420
+
+const WEAPONS := [
+	{id = "pistol", name = "PISTOL", behavior = "hitscan", dmg = 34.5, cooldown = 240.0,
+		pellets = 1, spread = 0.012, speed = 13.0, pierce = 1, mag = 9, kick = 3.2, caliber = 3.8},
+	{id = "shotgun", name = "SHOTGUN", behavior = "shotgun", dmg = 31.0, cooldown = 780.0,
+		pellets = 5, spread = 0.12, speed = 12.0, pierce = 3, mag = 2, kick = 10.0, caliber = 7.8},
+	{id = "rifle", name = "SMG", behavior = "auto", dmg = 17.0, cooldown = 105.0,
+		pellets = 1, spread = 0.04, speed = 17.0, pierce = 2, mag = 32, kick = 2.6, caliber = 2.8},
+	{id = "rocket", name = "ROCKET", behavior = "rocket", dmg = 0.0, cooldown = 1500.0,
+		pellets = 0, spread = 0.0, speed = 4.5, pierce = 0, mag = 1, kick = 5.0, caliber = 0.0},
+	{id = "chainsaw", name = "CHAINSAW", behavior = "chainsaw", dmg = 23.0, cooldown = 120.0,
+		pellets = 0, spread = 0.0, speed = 0.0, pierce = 0, mag = 0, kick = 4.0, caliber = 10.0},
+	{id = "flamethrower", name = "FLAMETHROWER", behavior = "flame", dmg = 0.0, cooldown = 80.0,
+		pellets = 0, spread = 0.42, speed = 0.0, pierce = 0, mag = 120, kick = 1.2, caliber = 0.0},
+]
+
+var state := "menu"
+var sim_time := 0.0
+var wave := 0
+var wave_total := 0
+var wave_active := false
+var wave_clear_timer := 0.0
+var spawn_queue := 0
+var spawn_delay := 0.0
+var spawn_cluster_x := 0.0
+var spawn_cluster_left := 0
+var kills := 0
+var weapon_index := 0
+var mags := {}
+var reload_timer := 0.0
+var reload_weapon := ""
+var last_shoot := -99999.0
+var burst_shots := 0
+var burst_pause_until := 0.0
+var muzzle := 0.0
+var shake := 0.0
+var cam_kick := Vector2.ZERO
+var cam_kick_v := Vector2.ZERO
+var grenades := 3
+var rocket_unlocked := false
+var chainsaw_active := false
+var chainsaw_timer := 0.0
+var flame_timer := 0.0
+var hitstop := 0.0
+
+# touch sticks (mobile): left half moves, right half aims and fires
+const TOUCH_RADIUS := 62.0
+var touch_move_id := -1
+var touch_aim_id := -1
+var touch_move_origin := Vector2.ZERO
+var touch_aim_origin := Vector2.ZERO
+var touch_move_vec := Vector2.ZERO
+var touch_aim_vec := Vector2.ZERO
+
+var world: Node2D
+var player: Node2D
+var hud: CanvasLayer
+var menu: CanvasLayer
+var camera: Camera2D
+var zombies_root: Node2D
+var fx_root: Node2D
+var blood_root: Node2D
+
+var white_tex: Texture2D
+var blood_textures: Array[Texture2D] = []
+var zombies: Array = []
+var corpses: Array = []
+var projectiles: Array = []
+var gibs: Array = []
+var particles: Array = []
+var decals: Array = []
+var hitmarks: Array = []
+var decal_ring := 0
+
+
+func _ready() -> void:
+	randomize()
+	white_tex = _make_white()
+	for i in 6:
+		blood_textures.append(_make_splat(48 + i * 6))
+	world = Node2D.new()
+	world.set_script(load("res://scripts/world.gd"))
+	add_child(world)
+
+	blood_root = Node2D.new()
+	blood_root.z_index = -4
+	add_child(blood_root)
+	zombies_root = Node2D.new()
+	add_child(zombies_root)
+	fx_root = Node2D.new()
+	add_child(fx_root)
+
+	player = Node2D.new()
+	player.set_script(load("res://scripts/player.gd"))
+	player.setup(self)
+	add_child(player)
+
+	camera = Camera2D.new()
+	camera.position_smoothing_enabled = false
+	add_child(camera)
+	camera.make_current()
+
+	hud = CanvasLayer.new()
+	hud.set_script(load("res://scripts/hud.gd"))
+	add_child(hud)
+
+	menu = CanvasLayer.new()
+	menu.set_script(load("res://scripts/menu.gd"))
+	add_child(menu)
+	await get_tree().process_frame
+	menu.start_pressed.connect(start_game)
+	menu.resume_pressed.connect(func() -> void: set_paused(false))
+	menu.restart_pressed.connect(start_game)
+	menu.show_menu()
+
+	for w in WEAPONS:
+		mags[w.id] = w.mag
+	rocket_unlocked = true
+	_bridge()
+	_update_camera(1.0)
+
+
+func _make_white() -> Texture2D:
+	var img := Image.create(2, 2, false, Image.FORMAT_RGBA8)
+	img.fill(Color.WHITE)
+	return ImageTexture.create_from_image(img)
+
+
+func _make_splat(size: int) -> Texture2D:
+	var img := Image.create(size, size, false, Image.FORMAT_RGBA8)
+	img.fill(Color(1, 1, 1, 0))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash(size)
+	for i in 9:
+		var cx := rng.randf_range(size * 0.25, size * 0.75)
+		var cy := rng.randf_range(size * 0.25, size * 0.75)
+		var r := rng.randf_range(size * 0.12, size * 0.32)
+		img.fill_rect(Rect2i(int(cx - r), int(cy - r), int(r * 2), int(r * 2)), Color(1, 1, 1, 0.85))
+	return ImageTexture.create_from_image(img)
+
+
+# ---------------------------------------------------------------- run control
+
+func start_game() -> void:
+	for z in zombies:
+		if is_instance_valid(z):
+			z.queue_free()
+	for g in gibs:
+		if is_instance_valid(g):
+			g.queue_free()
+	for p in particles:
+		if is_instance_valid(p):
+			p.queue_free()
+	for d in decals:
+		if is_instance_valid(d):
+			d.queue_free()
+	for c in corpses:
+		if is_instance_valid(c):
+			c.queue_free()
+	zombies.clear()
+	gibs.clear()
+	particles.clear()
+	decals.clear()
+	corpses.clear()
+	projectiles.clear()
+	hitmarks.clear()
+	decal_ring = 0
+
+	for w in WEAPONS:
+		mags[w.id] = w.mag
+	reload_timer = 0.0
+	reload_weapon = ""
+	weapon_index = 0
+	kills = 0
+	wave = 0
+	wave_active = false
+	wave_clear_timer = 0.0
+	spawn_queue = 0
+	grenades = 3
+	chainsaw_active = false
+	chainsaw_timer = 0.0
+	flame_timer = 0.0
+	sim_time = 0.0
+	last_shoot = -99999.0
+	shake = 0.0
+	cam_kick = Vector2.ZERO
+	cam_kick_v = Vector2.ZERO
+	player.hp = player.max_hp
+	player.position = Vector2(480, GROUND_Y - player.h * 0.5)
+	player.vx = 0.0
+	player.vy = 0.0
+	player.invuln_until = 0.0
+	state = "playing"
+	menu.show_game()
+	hud.update_hud(player)
+	next_wave()
+	_bridge()
+
+
+func end_game() -> void:
+	if state == "dead":
+		return
+	state = "dead"
+	chainsaw_active = false
+	menu.show_over(wave, kills)
+
+
+func set_paused(v: bool) -> void:
+	if v and state != "playing":
+		return
+	if state == "playing" and v:
+		state = "paused"
+		menu.show_pause(true)
+	elif state == "paused" and not v:
+		state = "playing"
+		menu.show_pause(false)
+
+
+# ---------------------------------------------------------------- waves
+
+func next_wave() -> void:
+	wave += 1
+	wave_total = 6 + wave * 3
+	spawn_queue = wave_total
+	spawn_delay = 0.0
+	wave_active = true
+	grenades = mini(6, grenades + 1)
+	if wave == 5:
+		rocket_unlocked = true
+		hud.show_banner("WAVE 5\nROCKET LAUNCHER IN INVENTORY", 2800.0)
+	else:
+		hud.show_banner("WAVE %d" % wave, 1600.0)
+
+
+func spawn_zombie() -> void:
+	if zombies.size() >= ZOMBIE_CAP:
+		return
+	if spawn_cluster_left <= 0:
+		var cx: float = clampf(player.position.x - (400.0 + randf() * 170.0), 48.0, LEVEL_W - 48.0)
+		for i in 10:
+			var hit := false
+			for o in world.obstacles:
+				if absf(cx - (o.position.x + o.size.x * 0.5)) < o.size.x * 0.5 + 26.0:
+					cx = minf(cx, o.position.x - 28.0)
+					cx = clampf(cx, 48.0, LEVEL_W - 48.0)
+					hit = true
+					break
+			if not hit:
+				break
+		spawn_cluster_x = cx
+		spawn_cluster_left = 4 + (randi() % 3)
+	var x: float = spawn_cluster_x + (randf() - 0.5) * 26.0
+	spawn_cluster_left -= 1
+	x = clampf(x, 48.0, LEVEL_W - 48.0)
+	var variant := "normal"
+	var r := randf()
+	if r < 0.16:
+		variant = "tank"
+	elif r < 0.3:
+		variant = "crawler"
+	elif r < 0.5:
+		variant = "sprint"
+	var z := Node2D.new()
+	z.set_script(load("res://scripts/zombie.gd"))
+	z.setup(self, player, variant, x)
+	zombies_root.add_child(z)
+	zombies.append(z)
+
+
+func kill_zombie(z: Node) -> void:
+	if z.dead:
+		return
+	kills += 1
+	z.become_corpse()
+	if not corpses.has(z):
+		corpses.append(z)
+	blood_burst(z.position + Vector2(0, -8), 0.4)
+
+
+# ---------------------------------------------------------------- damage fx
+
+func add_decal(x: float, y: float, r: float) -> void:
+	var s := Sprite2D.new()
+	s.texture = blood_textures[randi() % blood_textures.size()]
+	s.position = Vector2(x, y)
+	var sc: float = clampf(r / 16.0, 0.25, 2.4)
+	s.scale = Vector2(sc, sc * randf_range(0.35, 0.55))
+	s.modulate = Color(0.55 + randf() * 0.3, 0.03, 0.06, 0.85)
+	s.z_index = -4
+	blood_root.add_child(s)
+	decals.append(s)
+	if decals.size() > DECAL_CAP:
+		var old: Node = decals.pop_front()
+		if is_instance_valid(old):
+			old.queue_free()
+
+
+func blood_spray(pos: Vector2, dir: float, amount: float) -> void:
+	var n: int = maxi(1, int(round(7.0 * amount)))
+	for i in n:
+		var p := _particle(pos, Color(0.75, 0.03, 0.06), randf_range(1.6, 3.4), randf_range(2.0, 4.0))
+		p["vx"] = dir * randf_range(0.6, 4.2) + randf_range(-1.5, 1.5)
+		p["vy"] = randf_range(-4.2, -0.6)
+	if randf() < 0.55:
+		add_decal(pos.x + randf_range(-10, 10), GROUND_Y, 6.0 + randf() * 6.0)
+
+
+func blood_burst(pos: Vector2, dir: float) -> void:
+	for i in 26:
+		var p := _particle(pos, Color(0.8, 0.04, 0.07), randf_range(2.0, 4.6), randf_range(2.5, 5.0))
+		p["vx"] = dir * randf_range(1.5, 6.5) + randf_range(-2.5, 2.5)
+		p["vy"] = randf_range(-6.5, -1.0)
+	for i in 4:
+		add_decal(pos.x + randf_range(-22, 22), GROUND_Y, 8.0 + randf() * 10.0)
+	shake = maxf(shake, 2.6)
+
+
+func spawn_gib(t: String, pos: Vector2, dir: float, col: Color, gw: float, gh: float) -> void:
+	var s := Sprite2D.new()
+	s.texture = white_tex
+	s.modulate = col
+	s.scale = Vector2(gw, gh)
+	s.position = pos
+	s.z_index = 6
+	fx_root.add_child(s)
+	gibs.append({node = s, vx = dir * randf_range(2.0, 5.0), vy = randf_range(-4.5, -1.5), spin = randf_range(-0.25, 0.25), life = 6.0, gw = gw, gh = gh, grounded = false})
+	if gibs.size() > GIB_CAP:
+		var g: Dictionary = gibs.pop_front()
+		if is_instance_valid(g.node):
+			g.node.queue_free()
+
+
+func spawn_flame_puff(pos: Vector2) -> void:
+	var p := _particle(pos, Color(1.0, 0.55, 0.12), randf_range(2.5, 5.0), randf_range(3.0, 6.0))
+	p["vx"] = randf_range(-0.8, 0.8)
+	p["vy"] = randf_range(-2.2, -0.4)
+	p["life"] = 0.45
+
+
+func _particle(pos: Vector2, col: Color, size: float, life: float) -> Dictionary:
+	var s := Sprite2D.new()
+	s.texture = white_tex
+	s.modulate = col
+	s.scale = Vector2(size, size)
+	s.position = pos
+	s.z_index = 7
+	fx_root.add_child(s)
+	var p := {node = s, vx = 0.0, vy = 0.0, life = life, max_life = life, size = size, col = col}
+	particles.append(p)
+	if particles.size() > PARTICLE_CAP:
+		var old: Dictionary = particles.pop_front()
+		if is_instance_valid(old.node):
+			old.node.queue_free()
+	return p
+
+
+func add_hitmark(pos: Vector2, sever: bool) -> void:
+	var s := Sprite2D.new()
+	s.texture = white_tex
+	s.modulate = Color(1, 0.9, 0.85, 0.9) if not sever else Color(0.8, 0.05, 0.05)
+	s.scale = Vector2(5, 5) if sever else Vector2(3, 3)
+	s.position = pos
+	s.z_index = 8
+	fx_root.add_child(s)
+	hitmarks.append({node = s, life = 0.16 if not sever else 0.3})
+
+
+# ---------------------------------------------------------------- weapons
+
+func current_weapon() -> Dictionary:
+	return WEAPONS[weapon_index]
+
+
+func select_weapon(i: int) -> void:
+	if i < 0 or i >= WEAPONS.size():
+		return
+	if WEAPONS[i].id == "rocket" and not rocket_unlocked:
+		return
+	weapon_index = i
+	chainsaw_active = false
+	chainsaw_timer = 0.0
+	flame_timer = 0.0
+	hud.update_hud(player)
+
+
+func start_reload(w: Dictionary) -> void:
+	if reload_timer > 0.0:
+		return
+	if int(w.mag) <= 0:
+		return
+	reload_timer = RELOAD_MS
+	reload_weapon = w.id
+
+
+func update_reload(delta: float) -> void:
+	if reload_timer <= 0.0:
+		return
+	reload_timer -= delta * 1000.0
+	if reload_timer > 0.0:
+		return
+	for w in WEAPONS:
+		if w.id == reload_weapon:
+			mags[w.id] = w.mag
+	reload_weapon = ""
+
+
+func shoot() -> void:
+	var w := current_weapon()
+	if w.behavior == "rocket" or w.behavior == "chainsaw" or w.behavior == "flame":
+		return
+	if reload_timer > 0.0 and reload_weapon == w.id:
+		return
+	if int(mags[w.id]) <= 0:
+		start_reload(w)
+		return
+	if sim_time - last_shoot < w.cooldown:
+		return
+	last_shoot = sim_time
+	mags[w.id] = int(mags[w.id]) - 1
+	if int(mags[w.id]) <= 0:
+		start_reload(w)
+	for i in int(w.pellets):
+		var a: float = player.aim_angle + (randf() - 0.5) * float(w.spread) * 2.0
+		var origin: Vector2 = player.position + Vector2(0, -8) + Vector2(cos(a), sin(a)) * 22.0
+		projectiles.append({
+			pos = origin, vx = cos(a) * float(w.speed), vy = sin(a) * float(w.speed),
+			life = 60.0, dmg = float(w.dmg), pierce = int(w.pierce), hit = {},
+			caliber = float(w.caliber), id = w.id,
+		})
+	muzzle = 5.0
+	shake = maxf(shake, 4.0 if int(w.pellets) > 1 else 1.4)
+	var k: float = float(w.kick)
+	cam_kick_v.x -= cos(player.aim_angle) * k * 0.55
+	cam_kick_v.y -= sin(player.aim_angle) * k * 0.3 + k * 0.12
+
+
+func update_specials(delta: float, trigger: bool) -> void:
+	var w := current_weapon()
+	var ms: float = delta * 1000.0
+	if w.behavior == "flame":
+		chainsaw_active = false
+		if not trigger or int(mags.flamethrower) <= 0:
+			if trigger and int(mags.flamethrower) <= 0:
+				start_reload(w)
+			return
+		flame_timer -= ms
+		if flame_timer > 0.0:
+			return
+		flame_timer = float(w.cooldown)
+		mags.flamethrower = int(mags.flamethrower) - 1
+		if int(mags.flamethrower) <= 0:
+			start_reload(w)
+		_flame_spray()
+	elif w.behavior == "chainsaw":
+		if not trigger:
+			chainsaw_active = false
+			chainsaw_timer = 0.0
+			return
+		chainsaw_active = true
+		chainsaw_timer -= ms
+		if chainsaw_timer > 0.0:
+			return
+		chainsaw_timer = float(w.cooldown)
+		_chainsaw_strike(w)
+	elif w.behavior == "rocket":
+		chainsaw_active = false
+		if not trigger or not rocket_unlocked:
+			return
+		if int(mags.rocket) <= 0:
+			start_reload(w)
+			return
+		if sim_time - last_shoot < 1500.0:
+			return
+		last_shoot = sim_time
+		mags.rocket = 0
+		start_reload(w)
+		var a: float = player.aim_angle
+		projectiles.append({
+			pos = player.position + Vector2(0, -8) + Vector2(cos(a), sin(a)) * 24.0,
+			vx = cos(a) * 4.5, vy = sin(a) * 4.5, life = 200.0, dmg = 0.0,
+			pierce = 0, hit = {}, rocket = true, caliber = 0.0, id = "rocket",
+		})
+		shake = maxf(shake, 3.0)
+		cam_kick_v.x -= cos(a) * 3.0
+		cam_kick_v.y -= sin(a) * 2.0
+	else:
+		chainsaw_active = false
+
+
+func _chainsaw_strike(w: Dictionary) -> void:
+	var a: float = player.aim_angle
+	var start: Vector2 = player.position + Vector2(0, -8) + Vector2(cos(a), sin(a)) * 12.0
+	var end: Vector2 = player.position + Vector2(0, -8) + Vector2(cos(a), sin(a)) * 56.0
+	var hits := 0
+	for z in zombies:
+		if z.dead or hits >= 4:
+			continue
+		var parts_hit := 0
+		for t in ["head", "torso", "armL", "armR", "legL", "legR"]:
+			if hits >= 4:
+				break
+			if parts_hit >= 3:
+				break
+			if not z.limbs[t].active:
+				continue
+			if _segment_rect(start, end, z.limb_rect(t)):
+				var dmg := float(w.dmg)
+				if t == "head":
+					dmg *= HEAD_DAMAGE_MULT
+				z.apply_damage(t, dmg, signf(cos(a)))
+				hits += 1
+				parts_hit += 1
+	if hits > 0:
+		shake = maxf(shake, 1.1 + minf(1.2, hits * 0.25))
+
+
+func _flame_spray() -> void:
+	for i in 3:
+		var a: float = player.aim_angle + randf_range(-FLAME_SPREAD, FLAME_SPREAD) * 0.6
+		var p := _particle(player.position + Vector2(0, -8) + Vector2(cos(a), sin(a)) * 18.0,
+			Color(1.0, 0.5 + randf() * 0.3, 0.1), randf_range(3.0, 6.0), 0.5)
+		p["vx"] = cos(a) * randf_range(6.0, 12.0)
+		p["vy"] = sin(a) * randf_range(6.0, 12.0) - 1.0
+	for z in zombies:
+		if z.dead:
+			continue
+		var d: Vector2 = z.position - player.position
+		if d.length() > FLAME_RANGE:
+			continue
+		var ang: float = angle_difference(player.aim_angle, d.angle())
+		if absf(ang) > FLAME_SPREAD:
+			continue
+		z.burning = FLAME_BURN_MS
+		for t in ["torso", "head", "armL", "armR"]:
+			if z.limbs[t].active and randf() < 0.5:
+				z.apply_damage(t, 3.0, signf(d.x))
+
+
+func throw_grenade() -> void:
+	if grenades <= 0 or state != "playing":
+		return
+	grenades -= 1
+	var a: float = player.aim_angle - 0.35
+	projectiles.append({
+		pos = player.position + Vector2(0, -12), vx = cos(a) * 7.0, vy = sin(a) * 7.0 - 2.0,
+		life = 220.0, dmg = 0.0, pierce = 0, hit = {}, grenade = true, caliber = 0.0, id = "grenade",
+	})
+
+
+func explode(pos: Vector2, radius: float, dmg: float) -> void:
+	for z in zombies:
+		if z.dead:
+			continue
+		var d: Vector2 = z.position - pos
+		var dist: float = d.length()
+		if dist > radius:
+			continue
+		var falloff: float = clampf(1.0 - dist / radius, 0.45, 1.0)
+		# blast pressure hits every limb at once – no random limb lottery, a rocket
+		# at the feet has to take the body apart
+		for t in ["torso", "head", "armL", "armR", "legL", "legR"]:
+			if not z.limbs[t].active:
+				continue
+			var mult: float = 1.25 if t == "torso" else 0.75
+			z.apply_damage(t, dmg * falloff * mult, signf(d.x))
+	shake = maxf(shake, 9.0)
+	for i in 26:
+		var p := _particle(pos, Color(1.0, 0.6 + randf() * 0.3, 0.15), randf_range(3.0, 7.0), randf_range(0.35, 0.7))
+		p["vx"] = randf_range(-6, 6)
+		p["vy"] = randf_range(-7, 2)
+	for i in 8:
+		add_decal(pos.x + randf_range(-30, 30), GROUND_Y, 9.0 + randf() * 12.0)
+
+
+# ---------------------------------------------------------------- projectiles
+
+func update_projectiles(delta: float) -> void:
+	var alive: Array = []
+	for p in projectiles:
+		var steps: int = maxi(1, int(ceil(Vector2(p.vx, p.vy).length() * delta * 60.0 / 4.0)))
+		var dead := false
+		for s in steps:
+			p.pos += Vector2(p.vx, p.vy) * (delta * 60.0 / steps)
+			if p.get("rocket", false):
+				p.vy += 0.02
+			if p.get("grenade", false):
+				p.vy += 0.35
+				if p.pos.y >= GROUND_Y - 4.0:
+					explode(p.pos, 112.0, 150.0)
+					dead = true
+					break
+			if _hit_wall(p.pos):
+				if p.get("rocket", false):
+					explode(p.pos, 110.0, 120.0)
+				elif p.get("grenade", false):
+					explode(p.pos, 112.0, 150.0)
+				dead = true
+				break
+			if _hit_bodies(p):
+				if p.get("rocket", false):
+					explode(p.pos, 110.0, 120.0)
+					dead = true
+					break
+				if int(p.pierce) <= 0:
+					dead = true
+					break
+				p.pierce = int(p.pierce) - 1
+		p.life -= delta * 60.0
+		if p.life <= 0.0:
+			dead = true
+		if not dead:
+			alive.append(p)
+	projectiles = alive
+
+
+func _hit_wall(pos: Vector2) -> bool:
+	if pos.y >= GROUND_Y:
+		return true
+	for o in world.obstacles:
+		if o.has_point(pos):
+			return true
+	return false
+
+
+func _segment_rect(a: Vector2, b: Vector2, r: Rect2) -> bool:
+	var d: Vector2 = b - a
+	var t_min := 0.0
+	var t_max := 1.0
+	for axis in 2:
+		var origin: float = a[axis]
+		var dir: float = d[axis]
+		var lo: float = r.position[axis]
+		var hi: float = r.position[axis] + r.size[axis]
+		if absf(dir) < 0.00001:
+			if origin < lo or origin > hi:
+				return false
+		else:
+			var t1: float = (lo - origin) / dir
+			var t2: float = (hi - origin) / dir
+			if t1 > t2:
+				var tmp: float = t1
+				t1 = t2
+				t2 = tmp
+			t_min = maxf(t_min, t1)
+			t_max = minf(t_max, t2)
+			if t_min > t_max:
+				return false
+	return true
+
+
+func _hit_bodies(p: Dictionary) -> bool:
+	var best_z: Node = null
+	var best_t := ""
+	var best_d := 1e9
+	for z in zombies:
+		if z.dead:
+			continue
+		for t in ["head", "torso", "armL", "armR", "legL", "legR"]:
+			if not z.limbs[t].active:
+				continue
+			if p.hit.has(z.get_instance_id() * 10 + t.hash()):
+				continue
+			if z.limb_rect(t).has_point(p.pos):
+				var d: float = z.position.distance_to(p.pos)
+				if d < best_d:
+					best_d = d
+					best_z = z
+					best_t = t
+	if best_z == null:
+		return false
+	p.hit[best_z.get_instance_id() * 10 + best_t.hash()] = true
+	var dmg: float = float(p.dmg)
+	if best_t == "head":
+		dmg *= HEAD_DAMAGE_MULT
+	best_z.apply_damage(best_t, dmg, signf(p.vx))
+	player_hitstop(1)
+	return true
+
+
+func player_hitstop(_frames: int) -> void:
+	hitstop = maxf(hitstop, 22.0)
+
+
+# ---------------------------------------------------------------- loop
+
+var bridge_timer := 0.0
+
+func _process(delta: float) -> void:
+	if delta > 0.05:
+		delta = 0.05
+	bridge_timer += delta
+	if bridge_timer > 0.4:
+		bridge_timer = 0.0
+		_push_state()
+	_update_fx(delta)
+	if state != "playing":
+		_update_camera(delta)
+		_update_hud()
+		return
+	if hitstop > 0.0:
+		hitstop -= delta * 1000.0
+	sim_time += delta * 1000.0
+	muzzle = maxf(0.0, muzzle - delta * 60.0)
+	shake = maxf(0.0, shake - delta * 60.0 * 0.35)
+	cam_kick += cam_kick_v
+	cam_kick *= 0.86
+	cam_kick_v *= 0.82
+
+	update_reload(delta)
+
+	player.joy_x = touch_move_vec.x if touch_move_id != -1 else 0.0
+	player.joy_aim = touch_aim_vec if touch_aim_id != -1 else Vector2.ZERO
+	player.joy_fire = touch_aim_id != -1 and touch_aim_vec.length() > 0.28
+	var trigger: bool = Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) or Input.is_key_pressed(KEY_J) or player.joy_fire
+	update_specials(delta, trigger)
+	if trigger:
+		shoot()
+
+	_update_waves(delta)
+	for z in zombies:
+		if is_instance_valid(z) and not z.dead:
+			pass
+	_separate_zombies()
+	_separate_from_player()
+	update_projectiles(delta)
+	_update_camera(delta)
+	_update_hud()
+
+
+func _update_waves(delta: float) -> void:
+	if spawn_queue > 0:
+		spawn_delay -= delta * 1000.0
+		if spawn_delay <= 0.0:
+			spawn_zombie()
+			spawn_queue -= 1
+			spawn_delay = 110.0
+	var alive := 0
+	for z in zombies:
+		if is_instance_valid(z) and not z.dead:
+			alive += 1
+	if spawn_queue == 0 and alive == 0 and wave_active:
+		wave_active = false
+		wave_clear_timer = 2200.0
+		if player.hp < player.max_hp * 0.5:
+			player.hp = minf(player.max_hp * 0.75, player.hp + 6.0)
+		hud.show_banner("WAVE CLEAR", 1400.0)
+	elif not wave_active and wave_clear_timer > 0.0:
+		wave_clear_timer -= delta * 1000.0
+		if wave_clear_timer <= 0.0:
+			next_wave()
+
+
+func _separate_from_player() -> void:
+	var px: float = player.position.x
+	var pw: float = player.w
+	for z in zombies:
+		if not is_instance_valid(z) or z.dead:
+			continue
+		var dx: float = z.position.x - px
+		var min_d: float = (z.w + pw) * 0.5 + 2.0
+		if absf(dx) < min_d and absf(z.position.y - player.position.y) < 40.0:
+			var push: float = (min_d - absf(dx)) * 0.6
+			z.position.x += (1.0 if dx >= 0.0 else -1.0) * push
+
+
+func _separate_zombies() -> void:
+	var live: Array = []
+	for z in zombies:
+		if is_instance_valid(z) and not z.dead:
+			live.append(z)
+	zombies = live
+	for i in live.size():
+		var a: Node = live[i]
+		for j in range(i + 1, live.size()):
+			var b: Node = live[j]
+			var dx: float = b.position.x - a.position.x
+			var min_d: float = (a.w + b.w) * 0.42
+			if absf(dx) < min_d and absf(b.position.y - a.position.y) < 30.0:
+				var push: float = (min_d - absf(dx)) * 0.5
+				var dir: float = 1.0 if dx >= 0.0 else -1.0
+				a.position.x -= dir * push * 0.5
+				b.position.x += dir * push * 0.5
+
+
+func _update_fx(delta: float) -> void:
+	# gibs
+	for g in gibs:
+		if not is_instance_valid(g.node):
+			continue
+		if not g.grounded:
+			g.node.position.x += g.vx * delta * 60.0
+			g.vy += 0.55 * delta * 60.0
+			g.node.position.y += g.vy * delta * 60.0
+			g.node.rotation += g.spin * delta * 60.0
+			if g.node.position.y >= GROUND_Y - 3.0:
+				g.node.position.y = GROUND_Y - 3.0 + randf_range(-2, 3)
+				g.grounded = true
+				add_decal(g.node.position.x, GROUND_Y, 5.0 + randf() * 5.0)
+	# particles
+	var keep: Array = []
+	for p in particles:
+		if not is_instance_valid(p.node):
+			continue
+		p.life -= delta
+		if p.life <= 0.0:
+			p.node.queue_free()
+			continue
+		p.node.position.x += p.vx * delta * 60.0
+		p.node.position.y += p.vy * delta * 60.0
+		if p.vy < 0.0:
+			p.vy += 0.35 * delta * 60.0
+		var k: float = clampf(p.life / p.max_life, 0.0, 1.0)
+		p.node.scale = Vector2(p.size, p.size) * (0.4 + k * 0.8)
+		p.node.modulate.a = k
+		keep.append(p)
+	particles = keep
+	# hitmarks
+	var hm: Array = []
+	for h in hitmarks:
+		if not is_instance_valid(h.node):
+			continue
+		h.life -= delta
+		if h.life <= 0.0:
+			h.node.queue_free()
+			continue
+		h.node.scale *= 1.06
+		h.node.modulate.a = clampf(h.life * 5.0, 0.0, 1.0)
+		hm.append(h)
+	hitmarks = hm
+
+
+func _update_camera(delta: float) -> void:
+	var target_x: float = player.position.x + cos(player.aim_angle) * 60.0
+	var target_y: float = player.position.y - 40.0
+	camera.position = camera.position.lerp(Vector2(target_x, clampf(target_y, GROUND_Y - 300.0, GROUND_Y - 60.0)), minf(1.0, delta * 6.0))
+	camera.position.x = clampf(camera.position.x, 390.0, LEVEL_W - 390.0)
+	if shake > 0.1:
+		camera.position += Vector2(randf_range(-shake, shake), randf_range(-shake, shake)) * 0.8
+	camera.position += cam_kick
+	camera.position.x = clampf(camera.position.x, 390.0, LEVEL_W - 390.0)
+	world.set_camera_x(camera.position.x)
+
+
+func _update_hud() -> void:
+	var w := current_weapon()
+	hud.hp_text.text = "HP %d" % int(ceil(player.hp))
+	hud.update_hud(player)
+	hud.wave_text.text = "WAVE %d" % wave
+	var alive := 0
+	for z in zombies:
+		if is_instance_valid(z) and not z.dead:
+			alive += 1
+	hud.alive_text.text = "%d UNDEAD ALIVE   /   %d LEFT IN WAVE" % [alive, spawn_queue]
+	hud.kills_text.text = "KILLS %d" % kills
+	hud.weapon_text.text = w.name if mags.has(w.id) else w.name
+	if int(w.mag) > 0:
+		hud.ammo_text.text = "%d / %d" % [int(mags[w.id]), int(w.mag)]
+	else:
+		hud.ammo_text.text = "∞"
+	if w.id == "flamethrower":
+		hud.ammo_text.text = "%d" % int(mags[w.id])
+	var reloading: bool = reload_timer > 0.0 and reload_weapon == w.id
+	hud.reload_bg.visible = reloading
+	hud.reload_fill.visible = reloading
+	if reloading:
+		var pct: float = 1.0 - reload_timer / RELOAD_MS
+		hud.reload_fill.size.x = 118.0 * clampf(pct, 0.0, 1.0)
+	hud.fps_text.text = "%d fps   grenades %d" % [Engine.get_frames_per_second(), grenades]
+
+
+func _input(event: InputEvent) -> void:
+	if event is InputEventScreenTouch:
+		var half: float = get_viewport_rect().size.x * 0.5
+		if event.pressed:
+			if event.position.x < half and touch_move_id == -1:
+				touch_move_id = event.index
+				touch_move_origin = event.position
+				touch_move_vec = Vector2.ZERO
+				hud.show_stick(false, event.position, Vector2.ZERO)
+			elif event.position.x >= half and touch_aim_id == -1:
+				touch_aim_id = event.index
+				touch_aim_origin = event.position
+				touch_aim_vec = Vector2.ZERO
+				hud.show_stick(true, event.position, Vector2.ZERO)
+		else:
+			if event.index == touch_move_id:
+				touch_move_id = -1
+				touch_move_vec = Vector2.ZERO
+				hud.hide_stick(false)
+			if event.index == touch_aim_id:
+				touch_aim_id = -1
+				touch_aim_vec = Vector2.ZERO
+				hud.hide_stick(true)
+		return
+	if event is InputEventScreenDrag:
+		if event.index == touch_move_id:
+			touch_move_vec = (event.position - touch_move_origin) / TOUCH_RADIUS
+			touch_move_vec = touch_move_vec.limit_length(1.0)
+			hud.show_stick(false, touch_move_origin, touch_move_vec)
+		elif event.index == touch_aim_id:
+			touch_aim_vec = (event.position - touch_aim_origin) / TOUCH_RADIUS
+			touch_aim_vec = touch_aim_vec.limit_length(1.0)
+			hud.show_stick(true, touch_aim_origin, touch_aim_vec)
+		return
+	if event is InputEventKey and event.pressed and not event.echo:
+		match event.keycode:
+			KEY_ESCAPE:
+				if state == "playing":
+					set_paused(true)
+				elif state == "paused":
+					set_paused(false)
+			KEY_R:
+				if state == "playing":
+					start_reload(current_weapon())
+			KEY_G:
+				pass
+			KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6:
+				select_weapon(event.keycode - KEY_1)
+			KEY_Q:
+				select_weapon((weapon_index + WEAPONS.size() - 1) % WEAPONS.size())
+			KEY_E:
+				select_weapon((weapon_index + 1) % WEAPONS.size())
+			KEY_ENTER:
+				if state == "menu" or state == "dead":
+					start_game()
+	if event is InputEventMouseButton and event.pressed:
+		if event.button_index == MOUSE_BUTTON_WHEEL_UP:
+			select_weapon((weapon_index + WEAPONS.size() - 1) % WEAPONS.size())
+		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			select_weapon((weapon_index + 1) % WEAPONS.size())
+		elif event.button_index == MOUSE_BUTTON_RIGHT:
+			throw_grenade()
+
+
+# ---------------------------------------------------------------- web bridge
+
+var bridge_ready := false
+var js_cb: JavaScriptObject
+
+func _bridge() -> void:
+	if not OS.has_feature("web"):
+		return
+	if not bridge_ready:
+		var win = JavaScriptBridge.get_interface("window")
+		if win == null:
+			return
+		js_cb = JavaScriptBridge.create_callback(_on_js_cmd)
+		win.__slaughterCmd = js_cb
+		bridge_ready = true
+	_push_state()
+
+
+func _push_state() -> void:
+	if not OS.has_feature("web"):
+		return
+	var alive := 0
+	for z in zombies:
+		if is_instance_valid(z) and not z.dead:
+			alive += 1
+	var data := {
+		"state": state, "wave": wave, "waveTotal": wave_total, "kills": kills,
+		"hp": round(player.hp * 10.0) / 10.0, "zombies": alive,
+		"fps": Engine.get_frames_per_second(), "weapon": current_weapon().name,
+		"ammo": int(mags.get(current_weapon().id, 0)), "grenades": grenades,
+		"engine": "godot", "version": "0.2.0",
+		"gibs": gibs.size(), "decals": decals.size(), "corpses": corpses.size(),
+		"projectiles": projectiles.size(), "particles": particles.size(),
+		"target": _nearest_target_viewport(),
+	}
+	JavaScriptBridge.eval("window.__game=%s;" % JSON.stringify(data), true)
+
+
+func _nearest_target_viewport() -> Array:
+	var xf: Transform2D = get_viewport().get_canvas_transform()
+	var best: Node = null
+	var best_d := 1e9
+	for z in zombies:
+		if not is_instance_valid(z) or z.dead:
+			continue
+		var d: float = absf(z.position.x - player.position.x)
+		if d < best_d:
+			best_d = d
+			best = z
+	if best == null:
+		return []
+	var head: Vector2 = best.limb_pos("torso") if best.limbs["torso"].active else best.position
+	var vp: Vector2 = xf * head
+	return [round(vp.x * 10.0) / 10.0, round(vp.y * 10.0) / 10.0, best_d]
+
+
+func _on_js_cmd(args: Array) -> void:
+	if args.is_empty():
+		return
+	var cmd := str(args[0])
+	var arg: float = float(args[1]) if args.size() > 1 else 0.0
+	match cmd:
+		"start":
+			start_game()
+		"spawn":
+			for i in int(maxf(1.0, arg)):
+				spawn_zombie()
+		"god":
+			player.invuln_until = 1e12
+		"weapon":
+			select_weapon(int(arg))
+		"clear":
+			for z in zombies:
+				if is_instance_valid(z) and not z.dead:
+					kill_zombie(z)
+		"wave":
+			if state == "playing":
+				next_wave()
+	_push_state()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		pass
