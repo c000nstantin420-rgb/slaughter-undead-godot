@@ -664,9 +664,17 @@ func current_weapon() -> Dictionary:
 	return WEAPONS[weapon_index]
 
 
+var last_switch_ms := -1000
+
+
 func cycle_weapon(step: int) -> void:
 	if state != "playing":
 		return
+	# one tap can arrive as both a touch and an emulated mouse press; debounce
+	var now_ms: int = Time.get_ticks_msec()
+	if now_ms - last_switch_ms < 130:
+		return
+	last_switch_ms = now_ms
 	var i: int = weapon_index
 	for n in WEAPONS.size():
 		i = (i + step + WEAPONS.size()) % WEAPONS.size()
