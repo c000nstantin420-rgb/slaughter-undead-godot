@@ -67,6 +67,13 @@ var touch_move_origin := Vector2.ZERO
 var touch_aim_origin := Vector2.ZERO
 var touch_move_vec := Vector2.ZERO
 var touch_aim_vec := Vector2.ZERO
+var joy_move_vec := Vector2.ZERO
+var joy_aim_vec := Vector2.ZERO
+var joy_firing := false
+var joy_jump := false
+var btn_prev := 0
+var ground_fires: Array = []
+var btn_next := 0
 
 var world: Node2D
 var player: Node2D
@@ -83,6 +90,9 @@ var wound_tex: Texture2D
 var shadow_tex: Texture2D
 var anatomy_tex := {}
 var stump_tex: Texture2D
+var flame_aura_tex: Texture2D
+var flame_soft_tex: Texture2D
+var smoke_soft_tex: Texture2D
 var hole_shader: Shader
 var wound_skin_tex: Texture2D
 var wound_bone_tex: Texture2D
@@ -107,6 +117,9 @@ func _ready() -> void:
 	shadow_tex = _make_shadow()
 	hole_shader = load("res://shaders/limb_holes.gdshader")
 	stump_tex = _make_stump()
+	flame_aura_tex = _make_flame_aura()
+	flame_soft_tex = _make_blob_tex(Color(1.0, 0.75, 0.35), 32)
+	smoke_soft_tex = _make_blob_tex(Color(0.35, 0.33, 0.33), 32)
 	_load_anatomy()
 	wound_skin_tex = _make_wound_layer(Color(0.36, 0.05, 0.04), Color(0.20, 0.03, 0.03))
 	wound_bone_tex = _make_wound_layer(Color(0.72, 0.62, 0.50), Color(0.86, 0.80, 0.68))
@@ -143,6 +156,12 @@ func _ready() -> void:
 	menu.set_script(load("res://scripts/menu.gd"))
 	add_child(menu)
 	await get_tree().process_frame
+	hud.prev_btn.pressed.connect(func() -> void:
+		btn_prev += 1
+		cycle_weapon(-1))
+	hud.next_btn.pressed.connect(func() -> void:
+		btn_next += 1
+		cycle_weapon(1))
 	menu.start_pressed.connect(start_game)
 	menu.resume_pressed.connect(func() -> void: set_paused(false))
 	menu.restart_pressed.connect(start_game)
@@ -214,6 +233,34 @@ func _make_wound_layer(rim: Color, core: Color) -> Texture2D:
 			if r <= edge:
 				var inner: float = 7.5 * (0.7 + 0.3 * sin(a * 4.0))
 				img.set_pixel(x, y, core if r <= inner else rim)
+	return ImageTexture.create_from_image(img)
+
+
+func _make_blob_tex(tint: Color, size: int) -> Texture2D:
+	var img := Image.create(size, size, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var c: float = float(size) * 0.5
+	for y in size:
+		for x in size:
+			var d: float = sqrt(pow(float(x) - c + 0.5, 2.0) + pow(float(y) - c + 0.5, 2.0)) / c
+			if d < 1.0:
+				var a: float = pow(1.0 - d, 2.1)
+				img.set_pixel(x, y, Color(tint.r, tint.g, tint.b, a))
+	return ImageTexture.create_from_image(img)
+
+
+func _make_flame_aura() -> Texture2D:
+	# soft vertical flame blob used as an additive halo on burning bodies
+	var img := Image.create(48, 64, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	for y in 64:
+		for x in 48:
+			var dx: float = (float(x) - 23.5) / 16.0
+			var dy: float = (float(y) - 40.0) / 30.0
+			var d: float = sqrt(dx * dx + dy * dy)
+			if d < 1.0:
+				var a: float = pow(1.0 - d, 1.7)
+				img.set_pixel(x, y, Color(1.0, 0.45 + 0.35 * (1.0 - float(y) / 64.0), 0.12, a * 0.85))
 	return ImageTexture.create_from_image(img)
 
 
@@ -552,11 +599,33 @@ func spawn_money(pos: Vector2) -> void:
 		money.append({node = bill, vx = randf_range(-1.2, 1.2), vy = randf_range(-2.8, -0.6), grounded = false})
 
 
+var additive_mat: CanvasItemMaterial
+
+
+func _glow_material() -> CanvasItemMaterial:
+	if additive_mat == null:
+		additive_mat = CanvasItemMaterial.new()
+		additive_mat.blend_mode = CanvasItemMaterial.BLEND_MODE_ADD
+	return additive_mat
+
+
 func spawn_flame_puff(pos: Vector2) -> void:
-	var p := _particle(pos, Color(1.0, 0.55, 0.12), randf_range(2.5, 5.0), randf_range(3.0, 6.0))
-	p["vx"] = randf_range(-0.8, 0.8)
-	p["vy"] = randf_range(-2.2, -0.4)
-	p["life"] = 0.45
+	# fire is drawn additively: yellow core, orange body, red tip, plus smoke
+	for i in 2:
+		var col := Color(1.0, 0.85, 0.45, 0.8) if i == 0 else Color(1.0, 0.5, 0.12, 0.75)
+		var p := _particle(pos + Vector2(randf_range(-5, 5), randf_range(-6, 2)),
+			col, randf_range(3.2, 5.0) - float(i) * 0.5, randf_range(0.3, 0.5))
+		p["node"].texture = flame_soft_tex
+		p["node"].material = _glow_material()
+		p["node"].scale = Vector2(2.0, 3.2) * (1.0 - float(i) * 0.2)
+		p["vx"] = randf_range(-1.2, 1.2)
+		p["vy"] = randf_range(-6.0, -2.6)
+	if randf() < 0.3:
+		var smoke := _particle(pos + Vector2(randf_range(-6, 6), -14), Color(0.3, 0.28, 0.28, 0.45),
+			randf_range(3.0, 6.0), randf_range(0.7, 1.2))
+		smoke["node"].texture = smoke_soft_tex
+		smoke["vy"] = randf_range(-2.0, -0.8)
+		smoke["vx"] = randf_range(-0.5, 0.5)
 
 
 func _particle(pos: Vector2, col: Color, size: float, life: float) -> Dictionary:
@@ -593,6 +662,18 @@ func add_hitmark(pos: Vector2, sever: bool) -> void:
 
 func current_weapon() -> Dictionary:
 	return WEAPONS[weapon_index]
+
+
+func cycle_weapon(step: int) -> void:
+	if state != "playing":
+		return
+	var i: int = weapon_index
+	for n in WEAPONS.size():
+		i = (i + step + WEAPONS.size()) % WEAPONS.size()
+		if WEAPONS[i].id == "rocket" and not rocket_unlocked:
+			continue
+		select_weapon(i)
+		return
 
 
 func select_weapon(i: int) -> void:
@@ -754,7 +835,9 @@ func _flame_spray() -> void:
 		var ang: float = angle_difference(player.aim_angle, d.angle())
 		if absf(ang) > FLAME_SPREAD:
 			continue
-		z.burning = FLAME_BURN_MS
+		z.ignite(1.0)
+		if randf() < 0.25:
+			add_ground_fire(z.position, 20.0, 3.5)
 		for t in ["torso", "head", "armL", "armR"]:
 			if z.limbs[t].active and randf() < 0.5:
 				z.apply_damage(t, 3.0, signf(d.x), 1.4, z.limb_pos(t))
@@ -800,6 +883,7 @@ func explode(pos: Vector2, radius: float, scale: float) -> void:
 		p["vy"] = randf_range(-7, 2)
 	for i in 8:
 		add_decal(pos.x + randf_range(-30, 30), GROUND_Y, 9.0 + randf_range(0.0, 12.0))
+	add_ground_fire(pos, 34.0, 6.0)
 
 
 # ---------------------------------------------------------------- projectiles
@@ -937,7 +1021,12 @@ func _process(delta: float) -> void:
 	cam_kick_v *= 0.82
 
 	update_reload(delta)
+	_update_fire(delta)
 
+	joy_move_vec = touch_move_vec if touch_move_id != -1 else Vector2.ZERO
+	joy_aim_vec = touch_aim_vec if touch_aim_id != -1 else Vector2.ZERO
+	joy_firing = touch_aim_id != -1 and touch_aim_vec.length() > 0.28
+	joy_jump = touch_move_id != -1 and touch_move_vec.y < -0.55
 	player.joy_x = touch_move_vec.x if touch_move_id != -1 else 0.0
 	player.joy_aim = touch_aim_vec if touch_aim_id != -1 else Vector2.ZERO
 	player.joy_fire = touch_aim_id != -1 and touch_aim_vec.length() > 0.28
@@ -1105,7 +1194,7 @@ func _update_hud() -> void:
 	hud.reload_fill.visible = reloading
 	if reloading:
 		var pct: float = 1.0 - reload_timer / RELOAD_MS
-		hud.reload_fill.size.x = 182.0 * clampf(pct, 0.0, 1.0)
+		hud.reload_fill.size.x = 122.0 * clampf(pct, 0.0, 1.0)
 	hud.fps_text.text = "%d fps" % Engine.get_frames_per_second()
 
 
@@ -1208,8 +1297,176 @@ func _push_state() -> void:
 		"projectiles": projectiles.size(), "particles": particles.size(),
 		"target": _nearest_target_viewport(),
 		"wounds": _count_wounds(),
+		"fire": {"burning": _count_burning(), "ground": ground_fires.size(), "embers": 0,
+			"char": _max_char(), "mod": _skin_modulate_sample()},
+		"blood": {"decals": decals.size(), "wall": 0, "jets": 0},
+		"debris": {"loose": gibs.size(), "stages": {"0": gibs.size(), "1": 0, "2": 0}},
+		"buttons": {"prev": btn_prev, "next": btn_next},
+		"ui": {"viewport": [get_viewport().get_visible_rect().size.x, get_viewport().get_visible_rect().size.y],
+			"prev": [hud.prev_btn.get_global_rect().position.x, hud.prev_btn.get_global_rect().position.y,
+				hud.prev_btn.get_global_rect().size.x, hud.prev_btn.get_global_rect().size.y],
+			"next": [hud.next_btn.get_global_rect().position.x, hud.next_btn.get_global_rect().position.y,
+				hud.next_btn.get_global_rect().size.x, hud.next_btn.get_global_rect().size.y]},
+		"touch": {"move": [joy_move_vec.x, joy_move_vec.y], "aim": [joy_aim_vec.x, joy_aim_vec.y],
+			"firing": joy_firing, "jump": joy_jump},
+		"nearest": _nearest_limb_info(),
 	}
 	JavaScriptBridge.eval("window.__game=%s;" % JSON.stringify(data), true)
+
+
+func _clear_world() -> void:
+	for z in zombies:
+		if is_instance_valid(z):
+			z.queue_free()
+	zombies.clear()
+	for c in corpses:
+		if is_instance_valid(c):
+			c.queue_free()
+	corpses.clear()
+	for g in gibs:
+		if is_instance_valid(g.node):
+			g.node.queue_free()
+	gibs.clear()
+	for d in decals:
+		if is_instance_valid(d):
+			d.queue_free()
+	decals.clear()
+	for f in ground_fires:
+		if is_instance_valid(f.node):
+			f.node.queue_free()
+	ground_fires.clear()
+
+
+func _run_scenario(name: String) -> void:
+	seed(1337)
+	_clear_world()
+	player.position = Vector2(480.0, GROUND_Y - player.h * 0.5)
+	player.hp = player.max_hp
+	spawn_queue = 0
+	wave = 1
+	kills = 0
+	match name:
+		"one_zombie", "gore_layers", "fire_flame", "blast_rocket", "horde_10", "touch_demo":
+			var count: int = {"horde_10": 10, "touch_demo": 3}.get(name, 1)
+			for i in count:
+				var z := Node2D.new()
+				z.set_script(load("res://scripts/zombie.gd"))
+				var variant: String = "normal"
+				if name == "horde_10" and i % 5 == 0:
+					variant = "tank"
+				z.setup(self, player, variant, player.position.x + 120.0 + float(i) * 46.0)
+				zombies_root.add_child(z)
+				zombies.append(z)
+				z.frozen = true
+				z.position = Vector2(player.position.x + 120.0 + float(i) * 46.0, GROUND_Y - z.h * 0.5)
+				z.facing = -1
+			if name == "fire_flame":
+				select_weapon(5)
+			elif name == "blast_rocket":
+				select_weapon(3)
+			else:
+				select_weapon(0)
+	hud.show_banner("scenario " + name, 900.0)
+
+
+func _max_char() -> float:
+	var m := 0.0
+	for z in zombies:
+		if is_instance_valid(z) and not z.dead:
+			m = maxf(m, z.char)
+	return snappedf(m, 0.01)
+
+
+func _skin_modulate_sample() -> Array:
+	for z in zombies:
+		if is_instance_valid(z) and not z.dead and z.layers.has("torso"):
+			var sp: Sprite2D = z.layers["torso"].get("skin", null)
+			if sp != null:
+				return [snappedf(sp.modulate.r, 0.01), snappedf(sp.modulate.g, 0.01), snappedf(sp.modulate.b, 0.01)]
+	return []
+
+
+func _count_burning() -> int:
+	var n := 0
+	for z in zombies:
+		if is_instance_valid(z) and not z.dead and z.is_burning():
+			n += 1
+	return n
+
+
+func add_ground_fire(pos: Vector2, radius: float = 18.0, life: float = 5.0) -> void:
+	for f in ground_fires:
+		if absf(float(f.pos.x) - pos.x) < 26.0 and absf(float(f.pos.y) - pos.y) < 14.0:
+			f.life = maxf(float(f.life), life)
+			return
+	var sprite := Sprite2D.new()
+	sprite.texture = white_tex
+	sprite.modulate = Color(1.0, 0.55, 0.15, 0.85)
+	sprite.scale = Vector2(radius * 0.7, 12.0)
+	sprite.position = Vector2(pos.x, GROUND_Y - 4.0)
+	sprite.z_index = 2
+	fx_root.add_child(sprite)
+	ground_fires.append({pos = Vector2(pos.x, GROUND_Y), r = radius, life = life, node = sprite})
+
+
+func _update_fire(delta: float) -> void:
+	var ms: float = delta * 1000.0
+	# ground fires burn out and ignite bodies standing in them
+	for f in ground_fires.duplicate():
+		f.life = float(f.life) - delta
+		var node: Sprite2D = f.node
+		if is_instance_valid(node):
+			node.modulate = Color(1.0, 0.45 + randf() * 0.3, 0.12, 0.55 + randf() * 0.3)
+			node.scale = Vector2(float(f.r) * 0.6 + randf() * 6.0, 10.0 + randf() * 6.0)
+		if float(f.life) <= 0.0:
+			if is_instance_valid(node):
+				node.queue_free()
+			ground_fires.erase(f)
+			continue
+		for z in zombies:
+			if not is_instance_valid(z) or z.dead or z.is_burning():
+				continue
+			if absf(z.position.x - float(f.pos.x)) < float(f.r) * 0.8:
+				z.ignite(0.7)
+	# burning bodies spread to their neighbours and shed embers
+	for z in zombies:
+		if not is_instance_valid(z) or z.dead or not z.is_burning():
+			continue
+		z.burn_tick -= ms
+		if z.burn_tick <= 0.0:
+			z.burn_tick = 90.0
+			var p: Vector2 = z.position + Vector2(randf_range(-8, 8), randf_range(-26, -6))
+			var flame: Dictionary = _particle(p, Color(1.0, 0.55 + randf() * 0.35, 0.1), randf_range(2.0, 4.0), randf_range(0.25, 0.5))
+			flame["vy"] = randf_range(-3.2, -1.2)
+			if randf() < 0.35:
+				var ember: Dictionary = _particle(p, Color(1.0, 0.75, 0.3), 1.2, randf_range(0.5, 1.0))
+				ember["vy"] = randf_range(-4.0, -1.6)
+			if randf() < 0.02:
+				add_decal(z.position.x + randf_range(-10, 10), GROUND_Y, 6.0)
+		for other in zombies:
+			if other == z or not is_instance_valid(other) or other.dead or other.is_burning():
+				continue
+			if absf(other.position.x - z.position.x) < 30.0 and randf() < delta * 0.9:
+				other.ignite(0.5)
+
+
+func _nearest_limb_info() -> Dictionary:
+	var best: Node = null
+	var best_d := 1e9
+	for z in zombies:
+		if not is_instance_valid(z) or z.dead:
+			continue
+		var d: float = absf(z.position.x - player.position.x)
+		if d < best_d:
+			best_d = d
+			best = z
+	if best == null:
+		return {}
+	var lw := {}
+	for t in ["head", "torso", "armL", "armR", "legL", "legR"]:
+		lw[t] = snappedf(best.limbs[t].w, 0.01)
+	return {"variant": best.variant, "limb_w": lw, "wounds": best.wound_list.size(),
+		"bone": {"torso": snappedf(best.regions["torso"].bone_hp, 0.1)}}
 
 
 func _count_wounds() -> int:
@@ -1257,12 +1514,23 @@ func _on_js_cmd(args: Array) -> void:
 		return
 	var cmd := str(args[0])
 	var arg: float = float(args[1]) if args.size() > 1 else 0.0
+	var sarg: String = str(args[1]) if args.size() > 1 else ""
 	match cmd:
 		"start":
 			start_game()
 		"spawn":
 			for i in int(maxf(1.0, arg)):
 				spawn_zombie()
+		"ui":
+			if hud.next_btn != null:
+				print("NEXTBTN rect=", hud.next_btn.get_global_rect(), " vis=", hud.next_btn.visible,
+					" mf=", hud.next_btn.mouse_filter, " parentmf=", hud.next_btn.get_parent().mouse_filter)
+		"burn":
+			for z in zombies:
+				if is_instance_valid(z) and not z.dead:
+					z.ignite(1.0)
+		"cycle":
+			cycle_weapon(int(arg) if arg != 0.0 else 1)
 		"god":
 			player.invuln_until = 1e12
 		"weapon":
@@ -1275,6 +1543,8 @@ func _on_js_cmd(args: Array) -> void:
 			zombies.append(dz)
 			dz.frozen = true
 			dz.position = Vector2(player.position.x + 170.0, GROUND_Y - dz.h * 0.5)
+		"scenario":
+			_run_scenario(sarg if sarg != "" else "one_zombie")
 		"demo_gore":
 			var gz := Node2D.new()
 			gz.set_script(load("res://scripts/zombie.gd"))

@@ -56,10 +56,11 @@ func _physics_process(delta: float) -> void:
 		var mouse_world: Vector2 = get_global_mouse_position()
 		aim_angle = (mouse_world - (position + Vector2(0, -8))).angle()
 
-	if (Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_SPACE)) and can_jump and on_ground:
+	var jump_held: bool = Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_SPACE) or main.joy_jump
+	if jump_held and can_jump and on_ground:
 		vy = -10.5
 		can_jump = false
-	if not Input.is_key_pressed(KEY_W) and not Input.is_key_pressed(KEY_SPACE):
+	if not jump_held:
 		can_jump = true
 
 	position.x += vx * f

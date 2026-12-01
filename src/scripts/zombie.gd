@@ -69,6 +69,9 @@ var bleed_clock := 0.0
 var limbless_started := false
 var limbless_timer := 0.0
 var burning := 0.0
+var burn_fuel := 0.0
+var char := 0.0
+var aura: Sprite2D
 var burn_tick := 0.0
 var stumble := 0.0
 var climb_cd := 0.0
@@ -417,14 +420,23 @@ func _physics_process(delta: float) -> void:
 			main.blood_spray(position + Vector2(0, -6), facing, 0.35)
 			bleed -= 6.0
 	if burning > 0.0:
+		_ensure_aura()
+		if aura != null:
+			aura.visible = true
+			aura.modulate = Color(0.95, 0.42 + randf() * 0.25, 0.1, 0.14 + randf() * 0.08)
+			aura.scale = Vector2(w / 34.0 + randf() * 0.1, h / 34.0 + randf() * 0.14)
+			aura.position = Vector2(randf_range(-1.5, 1.5), -h * 0.16)
+		char = clampf(char + delta * 0.6, 0.0, 1.0)
 		burning -= delta * 1000.0
 		burn_tick -= delta * 1000.0
 		if burn_tick <= 0.0:
-			burn_tick = 110.0
-			main.spawn_flame_puff(position + Vector2(randf_range(-9, 9), randf_range(-38, 2)))
+			burn_tick = 90.0
+			main.spawn_flame_puff(position + Vector2(randf_range(-10, 10), randf_range(-40, -2)))
 			var t: String = LIMBS[randi() % LIMBS.size()]
 			if limbs[t].active:
 				apply_damage(t, 4.8 * 0.3, 0.0, 1.1)
+		if burning <= 0.0 and aura != null:
+			aura.visible = false
 
 
 func _update_state(f: float, delta: float) -> bool:
@@ -517,6 +529,29 @@ func _update_visuals_only() -> void:
 	visible = absf(position.x - cam_x) < 540.0
 	if visible:
 		_refresh_render()
+
+
+func _ensure_aura() -> void:
+	if aura != null:
+		return
+	aura = Sprite2D.new()
+	aura.texture = main.flame_aura_tex
+	aura.texture_repeat = CanvasItem.TEXTURE_REPEAT_DISABLED
+	aura.material = main._glow_material()
+	aura.scale = Vector2(w / 30.0, h / 44.0)
+	aura.position = Vector2(0, -4)
+	aura.z_index = -3
+	aura.visible = false
+	add_child(aura)
+
+
+func ignite(strength: float = 1.0) -> void:
+	burning = maxf(burning, 9000.0 * strength)
+	burn_fuel = maxf(burn_fuel, clampf(strength, 0.2, 1.0))
+
+
+func is_burning() -> bool:
+	return burning > 0.0
 
 
 func _organ_speed_factor() -> float:
@@ -706,17 +741,6 @@ func _build_render() -> void:
 		var root := Node2D.new()
 		add_child(root)
 		var pack := {}
-		# silhouette ring behind the part: the canvas bodies all carry a crisp
-		# dark 1px outline that separates limbs in a pile
-		var skin_tex: Texture2D = atlas[t].get("skin", null) if atlas.has(t) else null
-		if skin_tex != null:
-			var ol := Sprite2D.new()
-			ol.texture = skin_tex
-			ol.scale = Vector2((float(limbs[t].w) + 1.8) / float(skin_tex.get_width()),
-				(float(limbs[t].h) + 1.8) / float(skin_tex.get_height()))
-			ol.modulate = Color(0.05, 0.04, 0.06, 0.95)
-			root.add_child(ol)
-			pack["outline"] = ol
 		for layer in ["organ", "bone", "skin"]:
 			var tex: Texture2D = null
 			if atlas.has(t):
@@ -735,13 +759,6 @@ func _build_render() -> void:
 			pack[layer] = sp
 		parts[t] = root
 		layers[t] = pack
-	# mouth: the small dark spot between and below the eyes
-	var mouth := Sprite2D.new()
-	mouth.texture = main.white_tex
-	mouth.modulate = Color("#6b3437")
-	mouth.scale = Vector2(2.6, 1.5)
-	mouth.position = Vector2(0, 4.6)
-	parts["head"].add_child(mouth)
 	# pupils sit on top of the skin, inside the bone sockets
 	for side in [-1.0, 1.0]:
 		var pupil := Sprite2D.new()
@@ -845,6 +862,9 @@ func _refresh_render() -> void:
 				col = Color("#f0c0b8")
 			elif bare:
 				col = Color("#a33b3b")
+			if char > 0.02:
+				var char_col := Color("#211512") if char < 0.55 else Color("#0d0a09")
+				col = col.lerp(char_col, clampf(char * 1.5, 0.0, 0.97))
 			skin.modulate = _tint_modulate(t, col)
 		if pack.has("bone"):
 			pack["bone"].visible = not (t == "head" and float(regions[t].bone_hp) <= 0.0)

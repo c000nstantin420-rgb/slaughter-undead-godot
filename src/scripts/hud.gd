@@ -18,13 +18,15 @@ var fps_text: Label
 var stick_move: Control
 var stick_aim: Control
 var grenade_text: Label
+var prev_btn: Button
+var next_btn: Button
 
 
 func _ready() -> void:
 	layer = 20
 	var root := Control.new()
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
-	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.mouse_filter = Control.MOUSE_FILTER_PASS
 	add_child(root)
 
 	# top hairline with the green tick from the canvas HUD
@@ -69,23 +71,26 @@ func _ready() -> void:
 	kills_text = _label(kill_pill, Vector2(8, 16), 15, Color(0.97, 0.97, 0.99))
 
 	# weapon pill (bottom right, like the touch action button)
-	var wp_pill := _pill(root, Vector2(556, 408), Vector2(206, 46), Color("#0a84ff"), 0.20)
-	weapon_text = _label(wp_pill, Vector2(12, 6), 15, Color("#4da3ff"))
-	ammo_text = _label(wp_pill, Vector2(12, 24), 13, Color(0.85, 0.9, 1.0))
+	var wp_pill := _pill(root, Vector2(498, 408), Vector2(142, 46), Color("#0a84ff"), 0.20)
+	weapon_text = _label(wp_pill, Vector2(10, 6), 14, Color("#4da3ff"))
+	ammo_text = _label(wp_pill, Vector2(10, 24), 12, Color(0.85, 0.9, 1.0))
 	reload_bg = ColorRect.new()
 	reload_bg.color = Color(0.1, 0.16, 0.25, 0.9)
-	reload_bg.position = Vector2(12, 40)
-	reload_bg.size = Vector2(182, 4)
+	reload_bg.position = Vector2(10, 40)
+	reload_bg.size = Vector2(122, 4)
 	reload_bg.visible = false
 	wp_pill.add_child(reload_bg)
 	reload_fill = ColorRect.new()
 	reload_fill.color = Color("#4da3ff")
-	reload_fill.position = Vector2(12, 40)
+	reload_fill.position = Vector2(10, 40)
 	reload_fill.size = Vector2(0, 4)
 	wp_pill.add_child(reload_fill)
 
-	var gr_pill := _pill(root, Vector2(470, 408), Vector2(76, 46), Color("#ff9f0a"), 0.22)
-	grenade_text = _label(gr_pill, Vector2(12, 12), 18, Color("#ffb340"))
+	# weapon prev / next buttons, big enough for a thumb
+	prev_btn = _touch_button(root, Vector2(452, 408), Vector2(42, 46), "<")
+	next_btn = _touch_button(root, Vector2(712, 408), Vector2(42, 46), ">")
+	var gr_pill := _pill(root, Vector2(646, 408), Vector2(60, 46), Color("#ff9f0a"), 0.22)
+	grenade_text = _label(gr_pill, Vector2(10, 12), 16, Color("#ffb340"))
 
 	banner = _label(root, Vector2(0, 120), 30, Color(0.93, 0.93, 0.95, 0.92))
 	banner.size = Vector2(780, 44)
@@ -103,6 +108,25 @@ func _ready() -> void:
 	stick_aim.base_color = Color(0.35, 0.65, 1.0, 0.45)
 	stick_aim.visible = false
 	root.add_child(stick_aim)
+
+
+func _touch_button(parent: Control, pos: Vector2, size: Vector2, text: String) -> Button:
+	var b := Button.new()
+	b.position = pos
+	b.size = size
+	b.text = text
+	b.focus_mode = Control.FOCUS_NONE
+	b.add_theme_font_size_override("font_size", 20)
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.03, 0.03, 0.05, 0.80)
+	sb.border_color = Color(0.35, 0.65, 1.0, 0.45)
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(9)
+	b.add_theme_stylebox_override("normal", sb)
+	b.add_theme_stylebox_override("pressed", sb)
+	b.add_theme_color_override("font_color", Color(0.75, 0.85, 1.0))
+	parent.add_child(b)
+	return b
 
 
 func _pill(parent: Control, pos: Vector2, size: Vector2, border: Color = Color(1, 1, 1, 0.10), border_a: float = 0.10) -> Panel:

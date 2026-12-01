@@ -7,10 +7,14 @@ uniform int hole_count : hint_range(0, 6) = 0;
 uniform vec4 holes[6];
 uniform float outline_alpha : hint_range(0.0, 1.0) = 0.85;
 uniform vec4 outline_color : source_color = vec4(0.04, 0.03, 0.05, 1.0);
-uniform float outline_width : hint_range(0.0, 6.0) = 3.0;
+uniform float outline_width : hint_range(0.0, 6.0) = 0.0;
 
 void fragment() {
+	// COLOR already carries the node's modulate; keep it so charring, hit flashes
+	// and blood tint still work through this shader
+	vec4 vcol = COLOR;
 	vec4 tex = texture(TEXTURE, UV);
+	tex *= vcol;
 	if (hole_count > 0) {
 		for (int i = 0; i < 6; i++) {
 			if (i >= hole_count) {
@@ -26,7 +30,7 @@ void fragment() {
 	}
 	vec2 px = TEXTURE_PIXEL_SIZE * outline_width;
 	if (outline_width > 0.0) {
-		float a = texture(TEXTURE, UV).a;
+		float a = texture(TEXTURE, UV).a * vcol.a;
 		float edge = 0.0;
 		edge = max(edge, 1.0 - texture(TEXTURE, UV + vec2(px.x, 0.0)).a);
 		edge = max(edge, 1.0 - texture(TEXTURE, UV - vec2(px.x, 0.0)).a);
