@@ -198,8 +198,8 @@ func _wound_at(t: String, world_hit: Vector2, caliber: float) -> Dictionary:
 	var d: Dictionary = LIMB_DEF[t]
 	var max_r: float = maxf(1.2, minf(float(d.w), float(d.h)) * 0.46)
 	var r: float = clampf(caliber * 0.82, 1.35, max_r)
-	var lx: float = clampf(world_hit.x - center.x, -float(d.w) * 0.5 + r * 0.2, float(d.w) * 0.5 - r * 0.2)
-	var ly: float = clampf(world_hit.y - center.y, -float(d.h) * 0.5 + r * 0.2, float(d.h) * 0.5 - r * 0.2)
+	var lx: float = clampf(world_hit.x - center.x, -float(d.w) * 0.5 - r * 0.45, float(d.w) * 0.5 + r * 0.45)
+	var ly: float = clampf(world_hit.y - center.y, -float(d.h) * 0.5 - r * 0.45, float(d.h) * 0.5 + r * 0.45)
 	# merge into an existing hole when the shot lands in the same mess
 	for w in wound_list:
 		if w.region != t:
@@ -215,7 +215,7 @@ func _wound_at(t: String, world_hit: Vector2, caliber: float) -> Dictionary:
 		region = t, x = lx, y = ly, r = r,
 		skin_hp = maxf(1.2, caliber * 0.72 * hp_mult), skin_max = maxf(1.2, caliber * 0.72 * hp_mult),
 		bone_hp = bone_max, bone_max = bone_max,
-		organ_id = "", impacts = 1,
+		organ_id = "", impacts = 1, seed = randf(),
 	}
 	wound_list.append(w2)
 	_bind_wound_node(w2)
@@ -223,15 +223,9 @@ func _wound_at(t: String, world_hit: Vector2, caliber: float) -> Dictionary:
 
 
 func _bind_wound_node(w: Dictionary) -> void:
-	# holes are punched by the layer shader now, no overlay sprites needed
+	# the hole, its bruised rim and the blood run are all painted by the layer
+	# shader, so nothing can render outside the limb silhouette
 	w["node"] = null
-	return
-	var sp := Sprite2D.new()
-	sp.texture = main.wound_tex
-	sp.visible = true
-	add_child(sp)
-	wound_ui.append(sp)
-	w["node"] = sp
 
 
 func _organs_along(t: String, hit_world: Vector2, dir: Vector2, blast: bool) -> Array:
@@ -278,7 +272,7 @@ func _damage_organ(id: String, dmg: float) -> float:
 	return dealt
 
 
-func apply_damage(t: String, dmg: float, dir: float, caliber: float = 3.2, hit_pos: Vector2 = Vector2.INF, blast: bool = false) -> void:
+func apply_damage(t: String, dmg: float, dir: float, caliber: float = 3.2, hit_pos: Vector2 = Vector2.INF, blast: bool = false, bone_pen: float = 1.0) -> void:
 	if dead or corpse_mode:
 		return
 	var lb: Dictionary = limbs[t]
@@ -306,7 +300,7 @@ func apply_damage(t: String, dmg: float, dir: float, caliber: float = 3.2, hit_p
 		main.blood_spray(hit_pos, dir, 0.9)
 	var bone_damage := 0.0
 	if not bone_broken_before and float(region.bone_hp) > 0.0:
-		var bone_factor: float = clampf(0.72 + cal * 0.025, 0.72, 1.8)
+		var bone_factor: float = clampf((0.72 + cal * 0.025) * bone_pen, 0.72, 1.8)
 		var bone_power: float = energy * bone_factor
 		bone_damage = minf(float(wound.bone_hp), bone_power)
 		wound.bone_hp = maxf(0.0, float(wound.bone_hp) - bone_damage)
@@ -796,28 +790,23 @@ func _tint_modulate(t: String, target: Color) -> Color:
 		1.0)
 
 
-func _push_holes(t: String, layer: String, hurt_after: bool) -> void:
-	var pack: Dictionary = layers.get(t, {})
-	if not pack.has(layer):
-		return
-	var sp: Sprite2D = pack[layer]
-	var mat: ShaderMaterial = sp.get_meta("holes", null) if sp.has_meta("holes") else null
-	if mat == null:
-		return
+func _holes_for(t: String, stage: int) -> Dictionary:
+	# stage 0 = skin is open, 1 = bone is gone. Returns shader-ready arrays.
 	var local := Vector2(float(limbs[t].w), float(limbs[t].h))
 	var vecs: Array = []
+	var seeds: Array = []
 	for w in wound_list:
 		if w.region != t:
 			continue
-		var done: bool = (float(w.bone_hp) <= 0.0) if hurt_after else (float(w.skin_hp) <= 0.0)
+		var done: bool = (float(w.bone_hp) <= 0.0) if stage == 1 else (float(w.skin_hp) <= 0.0)
 		if not done:
 			continue
 		if vecs.size() >= 6:
 			break
 		var uv := Vector2(0.5 + float(w.x) / local.x, 0.5 + float(w.y) / local.y)
 		vecs.append(Vector4(uv.x, uv.y, float(w.r) / local.x, float(w.r) / local.y))
-	# torso composite: a severed limb leaves a stump notch where it used to attach,
-	# so the block does not read as an untouched box with parts missing
+		seeds.append(float(w.get("seed", 0.37)))
+	# torso composite: a severed limb leaves a stump notch where it used to attach
 	if t == "torso":
 		for other in ["armL", "armR", "legL", "legR", "head"]:
 			if limbs[other].active:
@@ -831,9 +820,38 @@ func _push_holes(t: String, layer: String, hurt_after: bool) -> void:
 			var nr: float = maxf(float(ld.w), float(ld.h)) * 0.4
 			var nrad := Vector2(maxf(0.18, nr / local.x), maxf(0.18, nr / local.y))
 			vecs.append(Vector4(nuv.x, nuv.y, nrad.x, nrad.y))
-	mat.set_shader_parameter("hole_count", vecs.size())
-	mat.set_shader_parameter("holes", vecs)
+			seeds.append(float(other.hash() % 100) / 100.0)
+	return {vecs = vecs, seeds = seeds}
 
+
+func _apply_holes(t: String, layer: String, holes: Dictionary, shadow: Dictionary) -> void:
+	var pack: Dictionary = layers.get(t, {})
+	if not pack.has(layer):
+		return
+	var sp: Sprite2D = pack[layer]
+	var mat: ShaderMaterial = sp.get_meta("holes", null) if sp.has_meta("holes") else null
+	if mat == null:
+		return
+	mat.set_shader_parameter("hole_count", holes.vecs.size())
+	mat.set_shader_parameter("holes", holes.vecs)
+	mat.set_shader_parameter("hole_seed", holes.seeds)
+	# the layer above casts its opening onto this one, so bone and organ sit in a
+	# dark cavity instead of floating on a flat surface
+	mat.set_shader_parameter("shadow_count", shadow.vecs.size())
+	mat.set_shader_parameter("shadow_holes", shadow.vecs)
+	mat.set_shader_parameter("shadow_seed", shadow.seeds)
+
+
+func _push_holes(t: String, layer: String, _hurt_after: bool) -> void:
+	var none := {vecs = [], seeds = []}
+	var skin_open := _holes_for(t, 0)
+	var bone_open := _holes_for(t, 1)
+	if layer == "skin":
+		_apply_holes(t, "skin", skin_open, none)
+	elif layer == "bone":
+		_apply_holes(t, "bone", bone_open, skin_open)
+	elif layer == "organ":
+		_apply_holes(t, "organ", none, bone_open)
 
 
 func _stump_bleed(delta: float) -> void:
@@ -924,6 +942,7 @@ func _refresh_render() -> void:
 			pack["bone"].visible = not (t == "head" and float(regions[t].bone_hp) <= 0.0)
 		_push_holes(t, "skin", false)
 		_push_holes(t, "bone", true)
+		_push_holes(t, "organ", true)
 	var show_pupils: bool = limbs["head"].active and not skinless.has("head") and float(regions["head"].bone_hp) > 0.0
 	for pupil in pupils:
 		pupil.visible = show_pupils

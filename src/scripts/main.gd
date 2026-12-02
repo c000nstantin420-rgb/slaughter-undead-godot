@@ -17,17 +17,23 @@ const PARTICLE_CAP := 240
 
 const WEAPONS := [
 	{id = "pistol", name = "PISTOL", behavior = "hitscan", dmg = 34.5, cooldown = 240.0,
-		pellets = 1, spread = 0.012, speed = 13.0, pierce = 1, mag = 9, kick = 3.2, caliber = 3.8},
+		pellets = 1, spread = 0.012, speed = 13.0, pierce = 1, mag = 9, kick = 3.2, caliber = 3.8,
+		life = 60.0, bone_pen = 1.15, falloff = [1.0]},
 	{id = "shotgun", name = "SHOTGUN", behavior = "shotgun", dmg = 31.0, cooldown = 780.0,
-		pellets = 5, spread = 0.12, speed = 12.0, pierce = 3, mag = 2, kick = 10.0, caliber = 7.8},
+		pellets = 5, spread = 0.12, speed = 12.0, pierce = 3, mag = 2, kick = 10.0, caliber = 7.8,
+		life = 60.0, bone_pen = 2.0, falloff = [1.0, 0.75, 0.5]},
 	{id = "rifle", name = "SMG", behavior = "auto", dmg = 17.0, cooldown = 105.0,
-		pellets = 1, spread = 0.04, speed = 17.0, pierce = 2, mag = 32, kick = 2.6, caliber = 2.8},
+		pellets = 1, spread = 0.04, speed = 17.0, pierce = 2, mag = 32, kick = 2.6, caliber = 2.8,
+		life = 60.0, bone_pen = 1.1, falloff = [1.0, 0.5]},
 	{id = "rocket", name = "ROCKET", behavior = "rocket", dmg = 0.0, cooldown = 1500.0,
-		pellets = 0, spread = 0.0, speed = 4.5, pierce = 0, mag = 1, kick = 5.0, caliber = 0.0},
+		pellets = 0, spread = 0.0, speed = 4.5, pierce = 0, mag = 1, kick = 5.0, caliber = 0.0,
+		life = 200.0, bone_pen = 1.0, falloff = [1.0]},
 	{id = "chainsaw", name = "CHAINSAW", behavior = "chainsaw", dmg = 23.0, cooldown = 120.0,
-		pellets = 0, spread = 0.0, speed = 0.0, pierce = 0, mag = 0, kick = 4.0, caliber = 10.0},
+		pellets = 0, spread = 0.0, speed = 0.0, pierce = 0, mag = 0, kick = 4.0, caliber = 10.0,
+		life = 0.0, bone_pen = 2.0, reach = 56.0, blade_width = 9.0, falloff = [1.0]},
 	{id = "flamethrower", name = "FLAMETHROWER", behavior = "flame", dmg = 0.0, cooldown = 80.0,
-		pellets = 0, spread = 0.42, speed = 0.0, pierce = 0, mag = 120, kick = 1.2, caliber = 0.0},
+		pellets = 0, spread = 0.42, speed = 0.0, pierce = 0, mag = 120, kick = 1.2, caliber = 0.0,
+		life = 0.0, bone_pen = 1.0, falloff = [1.0]},
 ]
 
 var state := "menu"
@@ -104,6 +110,7 @@ var wall_decals: Array = []
 var blood_jets := 0
 var blood_stains := 0
 var blood_soft_tex: Texture2D
+var wound_drip_tex: Texture2D
 const WALL_DECAL_CAP := 160
 const BLOOD_TILE := 64
 var blood_tiles: Dictionary = {}
@@ -131,6 +138,7 @@ func _ready() -> void:
 	flame_soft_tex = _make_blob_tex(Color(1.0, 0.75, 0.35), 32)
 	smoke_soft_tex = _make_blob_tex(Color(0.35, 0.33, 0.33), 32)
 	blood_soft_tex = _make_blob_tex(Color(0.62, 0.04, 0.06), 18)
+	wound_drip_tex = _make_wound_drip()
 	_load_anatomy()
 	wound_skin_tex = _make_wound_layer(Color(0.36, 0.05, 0.04), Color(0.20, 0.03, 0.03))
 	wound_bone_tex = _make_wound_layer(Color(0.72, 0.62, 0.50), Color(0.86, 0.80, 0.68))
@@ -401,6 +409,24 @@ func _make_blood_streak(seed_v: int, w: int, h: int) -> Texture2D:
 				if dx * dx + dy * dy <= 1.0:
 					var a: float = clampf((1.0 - sqrt(dx * dx + dy * dy)) / 0.35, 0.0, 1.0)
 					img.set_pixel(x, y, Color(body.r, body.g, body.b, a * 0.9))
+	return ImageTexture.create_from_image(img)
+
+
+func _make_wound_drip() -> Texture2D:
+	# thin run of blood with a fat drop at the bottom, 10 x 28
+	var img := Image.create(10, 28, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var body := Color(0.46, 0.03, 0.05)
+	for y in 22:
+		var w: float = 1.0 + 0.6 * sin(float(y) * 0.5)
+		for x in 10:
+			if absf(float(x) - 4.5) <= w:
+				img.set_pixel(x, y, Color(body.r, body.g, body.b, 0.95))
+	for y in range(20, 28):
+		for x in 10:
+			var d: float = sqrt(pow(float(x) - 4.5, 2.0) + pow(float(y) - 23.5, 2.0))
+			if d <= 3.0:
+				img.set_pixel(x, y, Color(body.r * 0.9, body.g, body.b, 0.95))
 	return ImageTexture.create_from_image(img)
 
 
@@ -1015,8 +1041,9 @@ func shoot() -> void:
 		var origin: Vector2 = player.position + Vector2(0, -8) + Vector2(cos(a), sin(a)) * 22.0
 		projectiles.append({
 			pos = origin, vx = cos(a) * float(w.speed), vy = sin(a) * float(w.speed),
-			life = 60.0, dmg = float(w.dmg), pierce = int(w.pierce), hit = {},
-			caliber = float(w.caliber), id = w.id,
+			life = float(w.life), dmg = float(w.dmg), pierce = int(w.pierce), hit = {},
+			caliber = float(w.caliber), id = w.id, hits = 0,
+			falloff = w.falloff, bone_pen = float(w.bone_pen),
 		})
 	muzzle = 5.0
 	shake = maxf(shake, 4.0 if int(w.pellets) > 1 else 1.4)
@@ -1269,10 +1296,15 @@ func _hit_bodies(p: Dictionary) -> bool:
 	if best_z == null:
 		return false
 	p.hit[best_z.get_instance_id() * 10 + best_t.hash()] = true
-	var dmg: float = float(p.dmg)
+	var fall: float = 1.0
+	var table: Array = p.get("falloff", [1.0])
+	if not table.is_empty():
+		fall = float(table[mini(int(p.get("hits", 0)), table.size() - 1)])
+	p["hits"] = int(p.get("hits", 0)) + 1
+	var dmg: float = float(p.dmg) * fall
 	if best_t == "head":
 		dmg *= HEAD_DAMAGE_MULT
-	best_z.apply_damage(best_t, dmg, signf(p.vx), float(p.caliber), p.pos)
+	best_z.apply_damage(best_t, dmg, signf(p.vx), float(p.caliber), p.pos, false, float(p.get("bone_pen", 1.0)))
 	player_hitstop(1)
 	return true
 
@@ -1639,7 +1671,7 @@ func _run_scenario(name: String) -> void:
 	kills = 0
 	match name:
 		"one_zombie", "gore_layers", "fire_flame", "blast_rocket", "horde_10", "touch_demo", "blood_demo", "stumps":
-			var count: int = {"horde_10": 10, "touch_demo": 3, "blood_demo": 5, "stumps": 3}.get(name, 1)
+			var count: int = {"horde_10": 10, "touch_demo": 3, "blood_demo": 5, "stumps": 3, "gore_layers": 3}.get(name, 1)
 			for i in count:
 				var z := Node2D.new()
 				z.set_script(load("res://scripts/zombie.gd"))
@@ -1652,6 +1684,23 @@ func _run_scenario(name: String) -> void:
 				z.frozen = true
 				z.position = Vector2(player.position.x + 120.0 + float(i) * 46.0, GROUND_Y - z.h * 0.5)
 				z.facing = -1
+			if name == "gore_layers":
+				# left: skin torn; middle: bone exposed; right: bone gone, organ showing
+				var gi := 0
+				for z4 in zombies:
+					var edge: Vector2 = Vector2(-10.0, 2.0) if gi == 0 else (Vector2(2.0, -4.0) if gi == 1 else Vector2(8.0, 6.0))
+					var w: Dictionary = z4._wound_at("torso", z4.limb_pos("torso") + edge, 5.6)
+					w.skin_hp = 0.0
+					if gi >= 1:
+						w.bone_hp = 0.0
+					if gi >= 2:
+						var hw: Dictionary = z4._wound_at("head", z4.limb_pos("head") + Vector2(0.0, -7.0), 4.6)
+						hw.skin_hp = 0.0
+						hw.bone_hp = 0.0
+						var aw: Dictionary = z4._wound_at("armR", z4.limb_pos("armR"), 3.4)
+						aw.skin_hp = 0.0
+					z4._refresh_render()
+					gi += 1
 			if name == "stumps":
 				var si := 0
 				for z3 in zombies:
