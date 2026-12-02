@@ -98,6 +98,16 @@ var wound_skin_tex: Texture2D
 var wound_bone_tex: Texture2D
 var wound_organ_tex: Texture2D
 var blood_textures: Array[Texture2D] = []
+var blood_streak_tex: Array[Texture2D] = []
+var blood_wall_tex: Array[Texture2D] = []
+var wall_decals: Array = []
+var blood_jets := 0
+var blood_stains := 0
+var blood_soft_tex: Texture2D
+const WALL_DECAL_CAP := 160
+const BLOOD_TILE := 64
+var blood_tiles: Dictionary = {}
+var blood_z: int = -4
 var zombies: Array = []
 var corpses: Array = []
 var projectiles: Array = []
@@ -120,12 +130,17 @@ func _ready() -> void:
 	flame_aura_tex = _make_flame_aura()
 	flame_soft_tex = _make_blob_tex(Color(1.0, 0.75, 0.35), 32)
 	smoke_soft_tex = _make_blob_tex(Color(0.35, 0.33, 0.33), 32)
+	blood_soft_tex = _make_blob_tex(Color(0.62, 0.04, 0.06), 18)
 	_load_anatomy()
 	wound_skin_tex = _make_wound_layer(Color(0.36, 0.05, 0.04), Color(0.20, 0.03, 0.03))
 	wound_bone_tex = _make_wound_layer(Color(0.72, 0.62, 0.50), Color(0.86, 0.80, 0.68))
 	wound_organ_tex = _make_wound_layer(Color(0.30, 0.04, 0.05), Color(0.62, 0.14, 0.16))
 	for i in 6:
-		blood_textures.append(_make_splat(48 + i * 6))
+		blood_textures.append(_make_pool(1000 + i * 77, 96 + (i % 3) * 24, 44 + (i % 2) * 12))
+	for i in 3:
+		blood_streak_tex.append(_make_blood_streak(2000 + i * 31, 160, 48))
+	for i in 3:
+		blood_wall_tex.append(_make_wall_drip(3000 + i * 53, 32, 96))
 	world = Node2D.new()
 	world.set_script(load("res://scripts/world.gd"))
 	add_child(world)
@@ -315,26 +330,129 @@ func _make_wound() -> Texture2D:
 	return ImageTexture.create_from_image(img)
 
 
-func _make_splat(size: int) -> Texture2D:
-	# irregular blob so ground blood is not a rectangle, still one shared texture
-	var img := Image.create(size, size, false, Image.FORMAT_RGBA8)
-	img.fill(Color(1, 1, 1, 0))
+func _make_pool(seed_v: int, w: int, h: int) -> Texture2D:
+	# a pool is a cluster of overlapping ellipses: dark under-rim, blood body,
+	# darker inner patches and one wet highlight — the canvas look, baked once
 	var rng := RandomNumberGenerator.new()
-	rng.seed = hash(size)
-	for y in size:
-		for x in size:
-			var hit := false
-			for i in 5:
-				var cx: float = float(size) * (0.3 + 0.1 * float(i))
-				var cy: float = float(size) * (0.5 + 0.03 * float(i % 3))
-				var rr: float = float(size) * (0.16 + 0.03 * float(i % 4))
-				var dx: float = float(x) - cx
-				var dy: float = (float(y) - cy) * 2.4
-				if sqrt(dx * dx + dy * dy) <= rr:
-					hit = true
-					break
-			if hit:
-				img.set_pixel(x, y, Color(1, 1, 1, 1))
+	rng.seed = seed_v
+	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var cells: Array[Vector3] = []
+	var n: int = rng.randi_range(4, 6)
+	for i in n:
+		cells.append(Vector3(
+			rng.randf_range(0.28, 0.72) * w,
+			rng.randf_range(0.38, 0.62) * h,
+			rng.randf_range(0.16, 0.3) * w))
+	var flats: Array[Vector3] = []
+	for i in 2:
+		flats.append(Vector3(rng.randf_range(0.3, 0.7) * w, rng.randf_range(0.4, 0.6) * h, rng.randf_range(0.1, 0.2) * w))
+	var hi := Vector3(rng.randf_range(0.32, 0.5) * w, rng.randf_range(0.34, 0.46) * h, rng.randf_range(0.06, 0.11) * w)
+	var dark := Color(0.16, 0.02, 0.03)
+	var body := Color(0.45, 0.03, 0.05)
+	var wet := Color(0.62, 0.12, 0.14)
+	for y in h:
+		for x in w:
+			var f := -1.0
+			for c in cells:
+				var dx: float = (float(x) - c.x) / c.z
+				var dy: float = (float(y) - c.y) / (c.z * 0.52)
+				f = maxf(f, 1.0 - sqrt(dx * dx + dy * dy))
+			for c in flats:
+				var dx2: float = (float(x) - c.x) / c.z
+				var dy2: float = (float(y) - c.y) / (c.z * 0.45)
+				f = maxf(f, 1.0 - sqrt(dx2 * dx2 + dy2 * dy2))
+			if f <= 0.0:
+				continue
+			var a: float = clampf(f / 0.09, 0.0, 1.0)
+			var col := body
+			if f < 0.16:
+				col = dark
+			else:
+				for c in flats:
+					var dx3: float = (float(x) - (c.x + c.z * 0.15)) / (c.z * 0.55)
+					var dy3: float = (float(y) - (c.y + c.z * 0.2)) / (c.z * 0.3)
+					if dx3 * dx3 + dy3 * dy3 < 1.0:
+						col = dark.lerp(body, 0.35)
+				var hx: float = (float(x) - hi.x) / hi.z
+				var hy: float = (float(y) - hi.y) / (hi.z * 0.45)
+				if hx * hx + hy * hy < 1.0:
+					col = wet
+			img.set_pixel(x, y, Color(col.r, col.g, col.b, a * 0.94))
+	return ImageTexture.create_from_image(img)
+
+
+func _make_blood_streak(seed_v: int, w: int, h: int) -> Texture2D:
+	# directional fan of specks flying to the right; flip_h mirrors it
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v
+	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var body := Color(0.42, 0.03, 0.05)
+	for i in 9:
+		var cx: float = w * rng.randf_range(0.3, 0.92)
+		var cy: float = h * rng.randf_range(0.42, 0.58)
+		var rx: float = w * rng.randf_range(0.012, 0.05)
+		var ry: float = h * rng.randf_range(0.06, 0.22)
+		for y in h:
+			for x in w:
+				var dx: float = (float(x) - cx) / rx
+				var dy: float = (float(y) - cy) / ry
+				if dx * dx + dy * dy <= 1.0:
+					var a: float = clampf((1.0 - sqrt(dx * dx + dy * dy)) / 0.35, 0.0, 1.0)
+					img.set_pixel(x, y, Color(body.r, body.g, body.b, a * 0.9))
+	return ImageTexture.create_from_image(img)
+
+
+func _make_wall_drip(seed_v: int, w: int, h: int) -> Texture2D:
+	# a thrown splat on a wall face: round head, tapered runs, fat drops at the tips
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_v
+	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var body := Color(0.44, 0.03, 0.05)
+	var dark := Color(0.14, 0.015, 0.03)
+	var wet := Color(0.66, 0.14, 0.15)
+	# splat head near the top
+	var hx: float = w * rng.randf_range(0.42, 0.58)
+	var hy: float = h * rng.randf_range(0.1, 0.2)
+	var hr: float = w * rng.randf_range(0.3, 0.42)
+	for y in h:
+		for x in w:
+			var dx: float = (float(x) - hx) / hr
+			var dy: float = (float(y) - hy) / (hr * 0.85)
+			var d: float = sqrt(dx * dx + dy * dy)
+			if d <= 1.0:
+				var col := body
+				if d > 0.78:
+					col = dark
+				elif d < 0.34:
+					col = wet
+				img.set_pixel(x, y, Color(col.r, col.g, col.b, clampf((1.0 - d) / 0.18, 0.0, 1.0) * 0.95))
+	# runs down from the head
+	for i in rng.randi_range(2, 3):
+		var cx: float = hx + rng.randf_range(-0.28, 0.28) * w
+		var top: float = hy + hr * 0.3
+		var bot: float = h * rng.randf_range(0.72, 0.98)
+		var width: float = w * rng.randf_range(0.07, 0.13)
+		var wob_amp: float = w * rng.randf_range(0.02, 0.05)
+		var wob_freq: float = rng.randf_range(0.08, 0.2)
+		var wob_phase: float = rng.randf_range(0.0, 6.28)
+		for y in h:
+			var t: float = (float(y) - top) / maxf(1.0, bot - top)
+			if t < 0.0 or t > 1.0:
+				continue
+			# runs wander a little, they are not vertical bars
+			var row_cx: float = cx + sin(float(y) * wob_freq + wob_phase) * wob_amp
+			var reach: float = width * (1.0 - t * 0.55)
+			if y > int(bot) - 4:
+				reach = width * 1.5
+			for x in w:
+				var dx2: float = (float(x) - row_cx) / reach
+				if absf(dx2) <= 1.0:
+					var col2 := body if absf(dx2) < 0.6 else dark
+					var a2: float = clampf((1.0 - absf(dx2)) / 0.35, 0.0, 1.0) * 0.95
+					img.set_pixel(x, y, Color(col2.r, col2.g, col2.b, a2))
 	return ImageTexture.create_from_image(img)
 
 
@@ -481,26 +599,185 @@ func kill_zombie(z: Node) -> void:
 
 # ---------------------------------------------------------------- damage fx
 
-func add_decal(x: float, y: float, r: float) -> void:
-	# shared-texture sprites batch into a single draw call, polygons do not
+func _blood_tile(tx: int, ty: int) -> Dictionary:
+	var key: String = str(tx) + "," + str(ty)
+	if blood_tiles.has(key):
+		return blood_tiles[key]
+	var img := Image.create(BLOOD_TILE, BLOOD_TILE, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var tex := ImageTexture.create_from_image(img)
 	var sp := Sprite2D.new()
-	sp.texture = blood_textures[randi() % blood_textures.size()]
-	sp.position = Vector2(x, y)
-	sp.scale = Vector2(clampf(r / 14.0, 0.25, 2.2), clampf(r / 26.0, 0.12, 0.9))
-	sp.modulate = Color(0.42 + randf() * 0.3, 0.02, 0.04, 0.92)
-	sp.z_index = -4
+	sp.texture = tex
+	sp.centered = false
+	sp.position = Vector2(tx * BLOOD_TILE, ty * BLOOD_TILE)
+	sp.z_index = blood_z
 	blood_root.add_child(sp)
-	decals.append(sp)
-	if decals.size() > DECAL_CAP:
-		var old: Node = decals.pop_front()
+	var t := {img = img, tex = tex, node = sp}
+	blood_tiles[key] = t
+	return t
+
+
+func add_decal(x: float, y: float, r: float, dir: float = 0.0) -> bool:
+	# Blood only lies on a real surface; stains asked for high in the air are refused.
+	if y < GROUND_Y - 120.0 and not _on_obstacle_top(x, y):
+		return false
+	for o in world.obstacles:
+		if y < o.position.y + 2.0 or y > o.position.y + o.size.y:
+			continue
+		var left: float = o.position.x
+		var right: float = o.position.x + o.size.x
+		if absf(x - left) < 9.0:
+			add_wall_decal(o, -1, y, maxf(2.5, r * 0.65))
+			return true
+		if absf(x - right) < 9.0:
+			add_wall_decal(o, 1, y, maxf(2.5, r * 0.65))
+			return true
+		if x > left and x < right and y > o.position.y + 5.0 and y < o.position.y + o.size.y - 3.0:
+			return false
+	# pool = a handful of overlapping ellipses; the tile image is the union, so
+	# stains merge into one body instead of stacking rims on top of each other
+	var blobs: Array = []
+	var n: int = randi_range(4, 7)
+	var flat: float = 0.42 if r >= 8.0 else 0.3
+	for i in n:
+		var rx: float = r * randf_range(0.46, 1.08)
+		blobs.append(Vector4(randf_range(-0.75, 0.75) * r, randf_range(-0.28, 0.28) * r, rx, maxf(1.2, rx * flat * randf_range(0.65, 1.35))))
+	if r >= 6.0 and randf() < 0.8:
+		var sgn: float = dir if absf(dir) > 0.1 else (1.0 if randf() < 0.5 else -1.0)
+		for i in randi_range(3, 6):
+			var dist: float = r * randf_range(1.05, 1.95)
+			var ang: float = (0.0 if sgn > 0.0 else PI) + randf_range(-0.45, 0.45)
+			blobs.append(Vector4(cos(ang) * dist, sin(ang) * dist * 0.45, maxf(0.7, r * 0.08), maxf(0.5, r * 0.05)))
+	var dark := Color(0.17, 0.015, 0.03)
+	var body := Color(0.46, 0.03, 0.055)
+	var wet := Color(0.63, 0.12, 0.13)
+	# pass 1: fill the union body (no rims yet, so overlaps blend cleanly)
+	for b in blobs:
+		var bx: float = x + b.x
+		var by: float = y + b.y
+		var tx0: int = int(floor((bx - b.z - 2.0) / BLOOD_TILE))
+		var tx1: int = int(floor((bx + b.z + 2.0) / BLOOD_TILE))
+		var ty0: int = int(floor((by - b.w - 2.0) / BLOOD_TILE))
+		var ty1: int = int(floor((by + b.w + 2.0) / BLOOD_TILE))
+		for ty in range(ty0, ty1 + 1):
+			for tx in range(tx0, tx1 + 1):
+				var tile := _blood_tile(tx, ty)
+				var img: Image = tile.img
+				var ox: float = float(tx * BLOOD_TILE)
+				var oy: float = float(ty * BLOOD_TILE)
+				var touched := false
+				for py in range(maxi(0, int(by - b.w - oy - 1)), mini(BLOOD_TILE, int(by + b.w - oy + 2))):
+					for px in range(maxi(0, int(bx - b.z - ox - 1)), mini(BLOOD_TILE, int(bx + b.z - ox + 2))):
+						var dx: float = (ox + float(px) - bx) / b.z
+						var dy: float = (oy + float(py) - by) / b.w
+						var d: float = sqrt(dx * dx + dy * dy)
+						if d > 1.0:
+							continue
+						var existing: Color = img.get_pixel(px, py)
+						# a soft 2 px edge keeps the silhouette round, the union has
+						# exactly one rim because pass 2 only inks the outside
+						var a: float = clampf((1.0 - d) / 0.14, 0.0, 1.0)
+						var shade: float = 1.0 + 0.1 * sin(float(px) * 0.7 + float(py) * 1.3)
+						var col := Color(body.r * shade, body.g, body.b * shade)
+						if existing.a > 0.2:
+							col = existing.lerp(col, 0.55)
+							a = maxf(existing.a, a)
+						img.set_pixel(px, py, Color(col.r, col.g, col.b, a))
+						touched = true
+				if touched:
+					tile.tex.update(img)
+	# pass 2: ink the dark rim only where the union actually ends
+	for b in blobs:
+		var bx2: float = x + b.x
+		var by2: float = y + b.y
+		var tx0b: int = int(floor((bx2 - b.z - 2.0) / BLOOD_TILE))
+		var tx1b: int = int(floor((bx2 + b.z + 2.0) / BLOOD_TILE))
+		var ty0b: int = int(floor((by2 - b.w - 2.0) / BLOOD_TILE))
+		var ty1b: int = int(floor((by2 + b.w + 2.0) / BLOOD_TILE))
+		for ty in range(ty0b, ty1b + 1):
+			for tx in range(tx0b, tx1b + 1):
+				var tile := _blood_tile(tx, ty)
+				var img: Image = tile.img
+				var ox: float = float(tx * BLOOD_TILE)
+				var oy: float = float(ty * BLOOD_TILE)
+				var touched := false
+				for py in range(maxi(0, int(by2 - b.w - oy - 1)), mini(BLOOD_TILE, int(by2 + b.w - oy + 2))):
+					for px in range(maxi(0, int(bx2 - b.z - ox - 1)), mini(BLOOD_TILE, int(bx2 + b.z - ox + 2))):
+						var dx: float = (ox + float(px) - bx2) / b.z
+						var dy: float = (oy + float(py) - by2) / b.w
+						var d: float = sqrt(dx * dx + dy * dy)
+						if d <= 0.68 or d > 1.02:
+							continue
+						var qx: int = px + int(round(dx * 3.0))
+						var qy: int = py + int(round(dy * 3.0))
+						if qx < 0 or qy < 0 or qx >= BLOOD_TILE or qy >= BLOOD_TILE:
+							continue
+						if img.get_pixel(qx, qy).a > 0.14:
+							continue
+						var a2: float = clampf((1.0 - (d - 0.68) / 0.34) * 0.55 + 0.35, 0.0, 0.9)
+						img.set_pixel(px, py, Color(dark.r, dark.g, dark.b, a2))
+						touched = true
+				if touched:
+					tile.tex.update(img)
+	blood_stains += 1
+	# cap the number of live tiles so a long run cannot grow without bound
+	if blood_tiles.size() > 240:
+		var oldest: String = str(blood_tiles.keys()[0])
+		var dead: Dictionary = blood_tiles[oldest]
+		if is_instance_valid(dead.node):
+			dead.node.queue_free()
+		blood_tiles.erase(oldest)
+	return true
+
+
+func _on_obstacle_top(x: float, y: float) -> bool:
+	for o in world.obstacles:
+		if absf(y - o.position.y) <= 6.0 and x >= o.position.x - 2.0 and x <= o.position.x + o.size.x + 2.0:
+			return true
+	return false
+
+
+func add_wall_decal(o: Rect2, side: int, y: float, r: float) -> void:
+	var sp := Sprite2D.new()
+	sp.texture = blood_wall_tex[randi() % blood_wall_tex.size()]
+	var face_x: float = o.position.x if side < 0 else o.position.x + o.size.x
+	var sx: float = clampf(r / 15.0, 0.3, 1.5)
+	var sy: float = clampf(r / 20.0, 0.35, 1.7)
+	# the splat belongs on the face, not hanging off it: pull it inward by half a width
+	sp.position = Vector2(face_x - float(side) * (sp.texture.get_width() * sx * 0.5 - 2.0), y)
+	sp.flip_h = side > 0
+	sp.rotation = randf_range(-0.05, 0.05)
+	sp.scale = Vector2(sx, sy)
+	sp.modulate = Color(0.85 + randf() * 0.2, 0.85, 0.9, 0.92)
+	sp.z_index = -3
+	blood_root.add_child(sp)
+	wall_decals.append(sp)
+	blood_stains += 1
+	if wall_decals.size() > WALL_DECAL_CAP:
+		var old: Node = wall_decals.pop_front()
 		if is_instance_valid(old):
 			old.queue_free()
 
 
-func blood_spray(pos: Vector2, dir: float, amount: float) -> void:
-	var n: int = maxi(1, int(round(7.0 * amount)))
+func blood_jet(pos: Vector2, dirx: float, diry: float, power: float = 1.0) -> void:
+	# arterial spurt: fast droplets that arc out of a stump
+	blood_jets += 1
+	var n: int = int(6.0 * power)
 	for i in n:
-		var p := _particle(pos, Color(0.75, 0.03, 0.06), randf_range(1.2, 2.6), randf_range(1.6, 3.2))
+		var p := _particle(pos, Color(0.62, 0.02, 0.04), randf_range(1.4, 3.0), randf_range(1.2, 2.4))
+		p["node"].texture = blood_soft_tex
+		p["vx"] = dirx * randf_range(1.6, 5.2) * power + randf_range(-0.8, 0.8)
+		p["vy"] = diry * randf_range(1.2, 4.0) * power + randf_range(-1.6, 0.4)
+		p["gravity"] = 0.42
+	if randf() < 0.8:
+		add_decal(pos.x + dirx * randf_range(18, 60), GROUND_Y, 3.0 + randf() * 3.2, dirx)
+
+
+func blood_spray(pos: Vector2, dir: float, amount: float) -> void:
+	var n: int = maxi(1, int(round(5.0 * amount)))
+	for i in n:
+		var p := _particle(pos, Color(0.68, 0.03, 0.05), randf_range(1.0, 2.0), randf_range(0.3, 0.6))
+		p["node"].texture = blood_soft_tex
 		p["vx"] = dir * randf_range(0.6, 4.2) + randf_range(-1.5, 1.5)
 		p["vy"] = randf_range(-4.2, -0.6)
 	if randf() < 0.55:
@@ -510,6 +787,7 @@ func blood_spray(pos: Vector2, dir: float, amount: float) -> void:
 func blood_burst(pos: Vector2, dir: float) -> void:
 	for i in 26:
 		var p := _particle(pos, Color(0.8, 0.04, 0.07), randf_range(1.5, 3.2), randf_range(2.0, 4.0))
+		p["node"].texture = blood_soft_tex
 		p["vx"] = dir * randf_range(1.5, 6.5) + randf_range(-2.5, 2.5)
 		p["vy"] = randf_range(-6.5, -1.0)
 	for i in 4:
@@ -1146,7 +1424,7 @@ func _update_fx(delta: float) -> void:
 		p.node.position.x += p.vx * delta * 60.0
 		p.node.position.y = minf(p.node.position.y + p.vy * delta * 60.0, GROUND_Y - 1.0)
 		if p.vy < 0.0:
-			p.vy += 0.35 * delta * 60.0
+			p.vy += p.get("gravity", 0.35) * delta * 60.0
 		var k: float = clampf(p.life / p.max_life, 0.0, 1.0)
 		p.node.scale = Vector2(p.size, p.size) * (0.4 + k * 0.8)
 		p.node.modulate.a = k
@@ -1306,7 +1584,8 @@ func _push_state() -> void:
 		"target": _nearest_target_viewport(),
 		"wounds": _count_wounds(),
 		"fire": {"burning": _count_burning(), "ground": ground_fires.size(), "embers": 0,
-			"char": _max_char(), "mod": _skin_modulate_sample()},
+			"char": _max_char(), "mod": _skin_modulate_sample(),
+			"wall": wall_decals.size(), "jets": blood_jets, "stains": blood_stains},
 		"blood": {"decals": decals.size(), "wall": 0, "jets": 0},
 		"debris": {"loose": gibs.size(), "stages": {"0": gibs.size(), "1": 0, "2": 0}},
 		"buttons": {"prev": btn_prev, "next": btn_next},
@@ -1343,6 +1622,11 @@ func _clear_world() -> void:
 		if is_instance_valid(f.node):
 			f.node.queue_free()
 	ground_fires.clear()
+	for k in blood_tiles.keys():
+		var t: Dictionary = blood_tiles[k]
+		if is_instance_valid(t.node):
+			t.node.queue_free()
+	blood_tiles.clear()
 
 
 func _run_scenario(name: String) -> void:
@@ -1354,7 +1638,7 @@ func _run_scenario(name: String) -> void:
 	wave = 1
 	kills = 0
 	match name:
-		"one_zombie", "gore_layers", "fire_flame", "blast_rocket", "horde_10", "touch_demo":
+		"one_zombie", "gore_layers", "fire_flame", "blast_rocket", "horde_10", "touch_demo", "blood_demo":
 			var count: int = {"horde_10": 10, "touch_demo": 3}.get(name, 1)
 			for i in count:
 				var z := Node2D.new()
@@ -1368,6 +1652,28 @@ func _run_scenario(name: String) -> void:
 				z.frozen = true
 				z.position = Vector2(player.position.x + 120.0 + float(i) * 46.0, GROUND_Y - z.h * 0.5)
 				z.facing = -1
+			if name == "blood_demo":
+				# 5 bodies: pools, severed stumps, arterial jets, wall splatter
+				var idx := 0
+				for z2 in zombies:
+					if idx == 0:
+						z2.limbs["armL"].active = false
+						z2.limbs["legR"].active = false
+						z2.bleed = 600.0
+					elif idx == 1:
+						z2.limbs["head"].active = false
+						z2.bleed = 400.0
+					elif idx == 2:
+						z2.limbs["torso"].bone_hp = 0.0
+					blood_burst(z2.position + Vector2(0, -10), 1.0)
+					blood_jet(z2.position + Vector2(0, -18), 1.0, -0.6, 1.4)
+					add_decal(z2.position.x + randf_range(-26, 26), GROUND_Y, 8.0 + randf() * 10.0, -1.0)
+					idx += 1
+				for o in world.obstacles:
+					if o.size.y > 40.0:
+						add_wall_decal(o, -1, o.position.y + o.size.y * 0.55, 10.0)
+						add_wall_decal(o, 1, o.position.y + o.size.y * 0.7, 9.0)
+						break
 			if name == "fire_flame":
 				select_weapon(5)
 			elif name == "blast_rocket":

@@ -413,12 +413,7 @@ func _physics_process(delta: float) -> void:
 	visible = absf(position.x - cam_x) < 540.0
 	if visible:
 		_refresh_render()
-	if bleed > 0.0:
-		bleed_clock -= delta * 1000.0
-		if bleed_clock <= 0.0:
-			bleed_clock = 120.0
-			main.blood_spray(position + Vector2(0, -6), facing, 0.35)
-			bleed -= 6.0
+	_stump_bleed(delta)
 	if burning > 0.0:
 		_ensure_aura()
 		if aura != null:
@@ -814,6 +809,40 @@ func _push_holes(t: String, layer: String, hurt_after: bool) -> void:
 	mat.set_shader_parameter("hole_count", vecs.size())
 	mat.set_shader_parameter("holes", vecs)
 
+
+
+func _stump_bleed(delta: float) -> void:
+	# 1:1 with BloodSystem.bleedStump: one stain per tick, upper-body stumps spurt
+	var cut: Array = []
+	for t in ["head", "torso", "armL", "armR", "legL", "legR"]:
+		if not limbs[t].active:
+			cut.append(t)
+	var internal: bool = internal_bleed > 0.0
+	if cut.is_empty() and bleed <= 0.0 and not internal:
+		return
+	var urgent: bool = bleed > 0.0 or internal
+	bleed_clock -= delta * 1000.0
+	if bleed > 0.0:
+		bleed -= delta * 1000.0
+	if bleed_clock > 0.0:
+		return
+	bleed_clock = 26.0 if urgent else maxf(90.0, 260.0 - float(cut.size()) * 45.0)
+	if not cut.is_empty():
+		var t: String = cut[randi() % cut.size()]
+		var off := Vector2(LIMB_DEF[t].ox * 0.55, 0.0)
+		main.add_decal(position.x + off.x, main.GROUND_Y, 3.0 + randf() * 2.2)
+		var jet_limbs: Array = []
+		for q in cut:
+			if q != "legL" and q != "legR":
+				jet_limbs.append(q)
+		if urgent and not jet_limbs.is_empty():
+			var jt: String = jet_limbs[randi() % jet_limbs.size()]
+			var jo := Vector2(LIMB_DEF[jt].ox, LIMB_DEF[jt].oy)
+			main.blood_jet(position + Vector2(jo.x, jo.y + 8.0), float(facing), -0.55, 1.1)
+	elif internal:
+		var t2: String = "head" if bleed_region == "head" else "torso"
+		if limbs[t2].active:
+			main.add_decal(position.x + randf_range(-4.0, 4.0), main.GROUND_Y, 2.2 + randf() * 2.8)
 
 
 func _refresh_render() -> void:
