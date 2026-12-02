@@ -976,9 +976,12 @@ func cycle_weapon(step: int) -> void:
 		return
 	# one tap can arrive as both a touch and an emulated mouse press; debounce
 	var now_ms: int = Time.get_ticks_msec()
-	if now_ms - last_switch_ms < 300:
+	if now_ms - last_switch_ms < 120:
 		return
 	last_switch_ms = now_ms
+	# the bridge only pushes every 0.4 s; push right away so the HUD and any
+	# automated probe see the new weapon immediately
+	_push_state()
 	var i: int = weapon_index
 	for n in WEAPONS.size():
 		i = (i + step + WEAPONS.size()) % WEAPONS.size()
