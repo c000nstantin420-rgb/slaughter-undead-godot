@@ -1638,8 +1638,8 @@ func _run_scenario(name: String) -> void:
 	wave = 1
 	kills = 0
 	match name:
-		"one_zombie", "gore_layers", "fire_flame", "blast_rocket", "horde_10", "touch_demo", "blood_demo":
-			var count: int = {"horde_10": 10, "touch_demo": 3}.get(name, 1)
+		"one_zombie", "gore_layers", "fire_flame", "blast_rocket", "horde_10", "touch_demo", "blood_demo", "stumps":
+			var count: int = {"horde_10": 10, "touch_demo": 3, "blood_demo": 5, "stumps": 3}.get(name, 1)
 			for i in count:
 				var z := Node2D.new()
 				z.set_script(load("res://scripts/zombie.gd"))
@@ -1652,6 +1652,17 @@ func _run_scenario(name: String) -> void:
 				z.frozen = true
 				z.position = Vector2(player.position.x + 120.0 + float(i) * 46.0, GROUND_Y - z.h * 0.5)
 				z.facing = -1
+			if name == "stumps":
+				var si := 0
+				for z3 in zombies:
+					if si == 0:
+						z3.sever("armL", -1.0)
+						z3.sever("legR", 1.0)
+					elif si == 1:
+						z3.sever("head", -1.0)
+					else:
+						z3.sever("armR", 1.0)
+					si += 1
 			if name == "blood_demo":
 				# 5 bodies: pools, severed stumps, arterial jets, wall splatter
 				var idx := 0

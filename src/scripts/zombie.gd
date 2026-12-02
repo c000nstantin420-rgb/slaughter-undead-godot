@@ -367,12 +367,22 @@ func _spawn_stump(t: String) -> void:
 		return
 	var sp := Sprite2D.new()
 	sp.texture = main.stump_tex
-	sp.scale = Vector2.ONE * (float(LIMB_DEF[t].w) * 0.9 / 16.0)
-	var anchor := Vector2(float(LIMB_DEF[t].ox), float(LIMB_DEF[t].oy))
-	if t == "legL" or t == "legR":
-		anchor = Vector2(float(LIMB_DEF[t].ox), 0.0)
+	# the cap belongs on the torso surface: putting it at the limb anchor leaves a
+	# bullseye floating in the air beside the body
+	sp.scale = Vector2.ONE * (float(LIMB_DEF[t].w) * 0.55 / 16.0)
+	# anchors are in zombie-local space, the same space the limb roots use
+	var t_oy: float = float(LIMB_DEF["torso"].oy)
+	var t_h: float = float(LIMB_DEF["torso"].h)
+	var t_w: float = float(LIMB_DEF["torso"].w)
+	var anchor := Vector2.ZERO
+	if t == "armL":
+		anchor = Vector2(-t_w * 0.5 + 2.0, float(LIMB_DEF[t].oy))
+	elif t == "armR":
+		anchor = Vector2(t_w * 0.5 - 2.0, float(LIMB_DEF[t].oy))
+	elif t == "legL" or t == "legR":
+		anchor = Vector2(float(LIMB_DEF[t].ox) * 0.8, t_oy + t_h * 0.5 - 3.0)
 	elif t == "head":
-		anchor = Vector2(0, -21.0)
+		anchor = Vector2(0.0, t_oy - t_h * 0.5 + 3.0)
 	sp.position = anchor
 	sp.z_index = 1
 	add_child(sp)
@@ -806,6 +816,21 @@ func _push_holes(t: String, layer: String, hurt_after: bool) -> void:
 			break
 		var uv := Vector2(0.5 + float(w.x) / local.x, 0.5 + float(w.y) / local.y)
 		vecs.append(Vector4(uv.x, uv.y, float(w.r) / local.x, float(w.r) / local.y))
+	# torso composite: a severed limb leaves a stump notch where it used to attach,
+	# so the block does not read as an untouched box with parts missing
+	if t == "torso":
+		for other in ["armL", "armR", "legL", "legR", "head"]:
+			if limbs[other].active:
+				continue
+			if vecs.size() >= 6:
+				break
+			var ld: Dictionary = LIMB_DEF[other]
+			var rx: float = float(ld.ox) - float(LIMB_DEF["torso"].ox)
+			var ry: float = float(ld.oy) - float(LIMB_DEF["torso"].oy)
+			var nuv := Vector2(clampf(0.5 + rx / local.x, 0.05, 0.95), clampf(0.5 + ry / local.y, 0.05, 0.95))
+			var nr: float = maxf(float(ld.w), float(ld.h)) * 0.4
+			var nrad := Vector2(maxf(0.18, nr / local.x), maxf(0.18, nr / local.y))
+			vecs.append(Vector4(nuv.x, nuv.y, nrad.x, nrad.y))
 	mat.set_shader_parameter("hole_count", vecs.size())
 	mat.set_shader_parameter("holes", vecs)
 
