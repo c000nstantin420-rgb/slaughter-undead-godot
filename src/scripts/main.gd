@@ -979,15 +979,15 @@ func cycle_weapon(step: int) -> void:
 	if now_ms - last_switch_ms < 120:
 		return
 	last_switch_ms = now_ms
-	# the bridge only pushes every 0.4 s; push right away so the HUD and any
-	# automated probe see the new weapon immediately
-	_push_state()
 	var i: int = weapon_index
 	for n in WEAPONS.size():
 		i = (i + step + WEAPONS.size()) % WEAPONS.size()
 		if WEAPONS[i].id == "rocket" and not rocket_unlocked:
 			continue
 		select_weapon(i)
+		# the bridge only pushes every 0.4 s; push right away so the HUD and any
+		# automated probe see the new weapon immediately
+		_push_state()
 		return
 
 
