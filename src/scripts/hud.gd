@@ -76,8 +76,8 @@ func _ready() -> void:
 	weapon_text = _label(wp_pill, Vector2(10, 6), 14, Color("#4da3ff"))
 	ammo_text = _label(wp_pill, Vector2(10, 24), 12, Color(0.85, 0.9, 1.0))
 	weapon_icon = TextureRect.new()
-	weapon_icon.position = Vector2(92, 8)
-	weapon_icon.size = Vector2(44, 22)
+	weapon_icon.position = Vector2(100, 10)
+	weapon_icon.size = Vector2(36, 18)
 	weapon_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	weapon_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	weapon_icon.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST

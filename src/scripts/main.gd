@@ -1631,7 +1631,8 @@ func _update_hud() -> void:
 	hud.alive_text.text = str(alive)
 	hud.kills_text.text = str(kills)
 	hud.weapon_text.text = w.name
-	hud.weapon_text.add_theme_font_size_override("font_size", 14 if str(w.name).length() <= 7 else 11)
+	var name_len: int = str(w.name).length()
+	hud.weapon_text.add_theme_font_size_override("font_size", 14 if name_len <= 7 else (12 if name_len <= 9 else 10))
 	if hud.weapon_icon != null and weapon_icons.has(w.id):
 		hud.weapon_icon.texture = weapon_icons[w.id]
 	if int(w.mag) > 0:
