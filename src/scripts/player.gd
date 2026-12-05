@@ -156,8 +156,33 @@ func _draw() -> void:
 	var hand := Vector2(cos(aim_angle) * 14.0, -14.0 + sin(aim_angle) * 10.0)
 	draw_set_transform(hand, aim_angle, Vector2(1, 1))
 	draw_rect(Rect2(-3, -3, 7, 6), skin)
-	draw_rect(Rect2(2, -2.5, 18, 5), Color("#2a2f36"))
-	draw_rect(Rect2(2, -2.5, 18, 1.5), Color(1, 1, 1, 0.12))
+	# the held weapon changes with the loadout instead of always being a pistol
+	var wid: String = "pistol"
+	if main != null and main.has_method("current_weapon"):
+		wid = str(main.current_weapon().id)
+	match wid:
+		"shotgun":
+			draw_rect(Rect2(2, -3.0, 26, 6), Color("#2a2f36"))
+			draw_rect(Rect2(2, -3.0, 26, 1.6), Color(1, 1, 1, 0.14))
+			draw_rect(Rect2(2, 0.4, 10, 2.4), Color("#4a3626"))
+		"rifle":
+			draw_rect(Rect2(2, -2.2, 22, 4.4), Color("#252a31"))
+			draw_rect(Rect2(10, 1.6, 4, 5), Color("#3a4048"))
+		"rocket":
+			draw_rect(Rect2(0, -4.0, 26, 8), Color("#3a3f46"))
+			draw_rect(Rect2(26, -2.4, 4, 4.8), Color("#c8a24a"))
+		"chainsaw":
+			draw_rect(Rect2(2, -3.4, 12, 6.8), Color("#c06a22"))
+			draw_rect(Rect2(14, -2.6, 16, 5.2), Color("#767d86"))
+			for i in 5:
+				draw_rect(Rect2(15 + i * 3, -4.2, 1.4, 1.6), Color("#2a2f36"))
+		"flamethrower":
+			draw_rect(Rect2(2, -3.0, 18, 6), Color("#2a2f36"))
+			draw_rect(Rect2(20, -2.0, 8, 4), Color("#8a8f98"))
+			draw_rect(Rect2(-2, -5.0, 7, 10), Color("#7d2f26"))
+		_:
+			draw_rect(Rect2(2, -2.5, 18, 5), Color("#2a2f36"))
+			draw_rect(Rect2(2, -2.5, 18, 1.5), Color(1, 1, 1, 0.12))
 	if main.muzzle > 0.0:
 		draw_circle(Vector2(21, 0), 3.6, Color("#ffd36b"))
 		draw_circle(Vector2(21, 0), 1.8, Color(1, 1, 0.85))

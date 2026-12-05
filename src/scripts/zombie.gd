@@ -53,6 +53,7 @@ var immobile := false
 var limbs := {}
 var parts := {}
 var layers := {}
+var parts_hit := {}
 var pupils: Array = []
 var shadow_node: Sprite2D
 var wounds := {}
@@ -739,6 +740,23 @@ func _build_render() -> void:
 	for t in LIMBS:
 		var root := Node2D.new()
 		add_child(root)
+		# a physics area per limb: the projectile raycaster hits real rotated
+		# rectangles instead of a hand-rolled AABB test
+		var hitbox := Area2D.new()
+		hitbox.name = "hit_" + t
+		hitbox.collision_layer = 2
+		hitbox.collision_mask = 0
+		hitbox.monitoring = false
+		hitbox.monitorable = true
+		var hcs := CollisionShape2D.new()
+		var hshape := RectangleShape2D.new()
+		hshape.size = Vector2(float(limbs[t].w), float(limbs[t].h))
+		hcs.shape = hshape
+		hitbox.add_child(hcs)
+		hitbox.set_meta("zombie", self)
+		hitbox.set_meta("limb", t)
+		root.add_child(hitbox)
+		parts_hit[t] = hitbox
 		var pack := {}
 		for layer in ["organ", "bone", "skin"]:
 			var tex: Texture2D = null

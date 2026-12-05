@@ -9,6 +9,7 @@ var wave_text: Label
 var alive_text: Label
 var kills_text: Label
 var weapon_text: Label
+var weapon_icon: TextureRect
 var ammo_text: Label
 var reload_bg: ColorRect
 var reload_fill: ColorRect
@@ -74,6 +75,13 @@ func _ready() -> void:
 	var wp_pill := _pill(root, Vector2(498, 408), Vector2(142, 46), Color("#0a84ff"), 0.20)
 	weapon_text = _label(wp_pill, Vector2(10, 6), 14, Color("#4da3ff"))
 	ammo_text = _label(wp_pill, Vector2(10, 24), 12, Color(0.85, 0.9, 1.0))
+	weapon_icon = TextureRect.new()
+	weapon_icon.position = Vector2(92, 8)
+	weapon_icon.size = Vector2(44, 22)
+	weapon_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	weapon_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	weapon_icon.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	wp_pill.add_child(weapon_icon)
 	reload_bg = ColorRect.new()
 	reload_bg.color = Color(0.1, 0.16, 0.25, 0.9)
 	reload_bg.position = Vector2(10, 40)
@@ -165,7 +173,7 @@ func _label(parent: Control, pos: Vector2, size: int, col: Color) -> Label:
 	return l
 
 
-func update_hud(p) -> void:
+func update_hud(p, wid: String = "") -> void:
 	if p == null:
 		return
 	var frac: float = clampf(p.hp / p.max_hp, 0.0, 1.0)

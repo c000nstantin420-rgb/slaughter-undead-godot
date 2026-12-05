@@ -18,16 +18,16 @@ const PARTICLE_CAP := 240
 const WEAPONS := [
 	{id = "pistol", name = "PISTOL", behavior = "hitscan", dmg = 34.5, cooldown = 240.0,
 		pellets = 1, spread = 0.012, speed = 13.0, pierce = 1, mag = 9, kick = 3.2, caliber = 3.8,
-		life = 60.0, bone_pen = 1.15, falloff = [1.0]},
+		life = 60.0, bone_pen = 1.15, falloff = [1.0], pass_loss = 0.42},
 	{id = "shotgun", name = "SHOTGUN", behavior = "shotgun", dmg = 31.0, cooldown = 780.0,
 		pellets = 5, spread = 0.12, speed = 12.0, pierce = 3, mag = 2, kick = 10.0, caliber = 7.8,
-		life = 60.0, bone_pen = 2.0, falloff = [1.0, 0.75, 0.5]},
+		life = 60.0, bone_pen = 2.0, falloff = [1.0, 0.75, 0.5], pass_loss = 0.55},
 	{id = "rifle", name = "SMG", behavior = "auto", dmg = 17.0, cooldown = 105.0,
 		pellets = 1, spread = 0.04, speed = 17.0, pierce = 2, mag = 32, kick = 2.6, caliber = 2.8,
-		life = 60.0, bone_pen = 1.1, falloff = [1.0, 0.5]},
+		life = 60.0, bone_pen = 1.1, falloff = [1.0, 0.5], pass_loss = 0.5},
 	{id = "rocket", name = "ROCKET", behavior = "rocket", dmg = 0.0, cooldown = 1500.0,
 		pellets = 0, spread = 0.0, speed = 4.5, pierce = 0, mag = 1, kick = 5.0, caliber = 0.0,
-		life = 200.0, bone_pen = 1.0, falloff = [1.0]},
+		life = 200.0, bone_pen = 1.0, falloff = [1.0], gravity = 0.02},
 	{id = "chainsaw", name = "CHAINSAW", behavior = "chainsaw", dmg = 23.0, cooldown = 120.0,
 		pellets = 0, spread = 0.0, speed = 0.0, pierce = 0, mag = 0, kick = 4.0, caliber = 10.0,
 		life = 0.0, bone_pen = 2.0, reach = 56.0, blade_width = 9.0, falloff = [1.0]},
@@ -111,6 +111,7 @@ var blood_jets := 0
 var blood_stains := 0
 var blood_soft_tex: Texture2D
 var wound_drip_tex: Texture2D
+var weapon_icons: Dictionary = {}
 const WALL_DECAL_CAP := 160
 const BLOOD_TILE := 64
 var blood_tiles: Dictionary = {}
@@ -139,6 +140,8 @@ func _ready() -> void:
 	smoke_soft_tex = _make_blob_tex(Color(0.35, 0.33, 0.33), 32)
 	blood_soft_tex = _make_blob_tex(Color(0.62, 0.04, 0.06), 18)
 	wound_drip_tex = _make_wound_drip()
+	for wid in ["pistol", "shotgun", "rifle", "rocket", "chainsaw", "flamethrower"]:
+		weapon_icons[wid] = _make_weapon_icon(wid)
 	_load_anatomy()
 	wound_skin_tex = _make_wound_layer(Color(0.36, 0.05, 0.04), Color(0.20, 0.03, 0.03))
 	wound_bone_tex = _make_wound_layer(Color(0.72, 0.62, 0.50), Color(0.86, 0.80, 0.68))
@@ -409,6 +412,86 @@ func _make_blood_streak(seed_v: int, w: int, h: int) -> Texture2D:
 				if dx * dx + dy * dy <= 1.0:
 					var a: float = clampf((1.0 - sqrt(dx * dx + dy * dy)) / 0.35, 0.0, 1.0)
 					img.set_pixel(x, y, Color(body.r, body.g, body.b, a * 0.9))
+	return ImageTexture.create_from_image(img)
+
+
+func _make_weapon_icon(wid: String) -> Texture2D:
+	# small silhouettes for the HUD pill: metal body, darker grip, accent highlight
+	var w := 30
+	var h := 14
+	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var metal := Color(0.62, 0.66, 0.72)
+	var dark := Color(0.24, 0.27, 0.32)
+	var wood := Color(0.45, 0.32, 0.22)
+	var accent := Color(0.85, 0.72, 0.35)
+	var put := func(x: int, y: int, c: Color) -> void:
+		if x >= 0 and y >= 0 and x < w and y < h:
+			img.set_pixel(x, y, c)
+	match wid:
+		"pistol":
+			for x in range(9, 24):
+				for y in range(4, 8):
+					put.call(x, y, metal)
+			for x in range(7, 12):
+				for y in range(7, 13):
+					put.call(x, y, dark)
+			put.call(22, 5, accent)
+		"shotgun":
+			for x in range(4, 27):
+				for y in range(4, 7):
+					put.call(x, y, metal)
+			for x in range(4, 27):
+				put.call(x, 7, dark)
+			for x in range(2, 9):
+				for y in range(7, 13):
+					put.call(x, y, wood)
+			put.call(26, 5, accent)
+		"rifle":
+			for x in range(8, 24):
+				for y in range(3, 7):
+					put.call(x, y, dark)
+			for x in range(22, 27):
+				for y in range(4, 6):
+					put.call(x, y, metal)
+			for x in range(11, 15):
+				for y in range(7, 13):
+					put.call(x, y, metal)
+			for x in range(4, 10):
+				for y in range(4, 7):
+					put.call(x, y, metal)
+		"rocket":
+			for x in range(3, 24):
+				for y in range(5, 9):
+					put.call(x, y, dark)
+			for x in range(24, 27):
+				put.call(x, 6, accent)
+				put.call(x, 7, accent)
+			for x in range(3, 7):
+				put.call(x, 4, metal)
+				put.call(x, 9, metal)
+		"chainsaw":
+			for x in range(2, 12):
+				for y in range(4, 10):
+					put.call(x, y, Color(0.8, 0.45, 0.15))
+			for x in range(12, 28):
+				for y in range(5, 9):
+					put.call(x, y, metal)
+			for x in range(12, 28, 3):
+				put.call(x, 4, dark)
+				put.call(x, 9, dark)
+			put.call(4, 11, dark)
+		"flamethrower":
+			for x in range(6, 20):
+				for y in range(4, 9):
+					put.call(x, y, dark)
+			for x in range(20, 26):
+				for y in range(5, 8):
+					put.call(x, y, metal)
+			for x in range(2, 7):
+				for y in range(2, 11):
+					put.call(x, y, Color(0.55, 0.2, 0.15))
+			put.call(25, 6, accent)
 	return ImageTexture.create_from_image(img)
 
 
@@ -1045,8 +1128,9 @@ func shoot() -> void:
 		projectiles.append({
 			pos = origin, vx = cos(a) * float(w.speed), vy = sin(a) * float(w.speed),
 			life = float(w.life), dmg = float(w.dmg), pierce = int(w.pierce), hit = {},
-			caliber = float(w.caliber), id = w.id, hits = 0,
-			falloff = w.falloff, bone_pen = float(w.bone_pen),
+			caliber = float(w.caliber), id = w.id, hits = 0, energy = float(w.dmg),
+			gravity = float(w.get("gravity", 0.0)), pass_loss = float(w.get("pass_loss", 0.42)),
+			falloff = w.falloff, bone_pen = float(w.bone_pen), hit_z = {},
 		})
 	muzzle = 5.0
 	shake = maxf(shake, 4.0 if int(w.pellets) > 1 else 1.4)
@@ -1100,6 +1184,7 @@ func update_specials(delta: float, trigger: bool) -> void:
 			pos = player.position + Vector2(0, -8) + Vector2(cos(a), sin(a)) * 24.0,
 			vx = cos(a) * 4.5, vy = sin(a) * 4.5, life = 200.0, dmg = 0.0,
 			pierce = 0, hit = {}, rocket = true, caliber = 0.0, id = "rocket",
+			energy = 0.0, gravity = 0.02, hit_z = {},
 		})
 		shake = maxf(shake, 3.0)
 		cam_kick_v.x -= cos(a) * 3.0
@@ -1167,6 +1252,7 @@ func throw_grenade() -> void:
 	projectiles.append({
 		pos = player.position + Vector2(0, -12), vx = cos(a) * 7.0, vy = sin(a) * 7.0 - 2.0,
 		life = 220.0, dmg = 0.0, pierce = 0, hit = {}, grenade = true, caliber = 0.0, id = "grenade",
+		energy = 0.0, gravity = 0.35, hit_z = {},
 	})
 
 
@@ -1205,36 +1291,78 @@ func explode(pos: Vector2, radius: float, scale: float) -> void:
 # ---------------------------------------------------------------- projectiles
 
 func update_projectiles(delta: float) -> void:
+	# Projectiles are swept through Godot's physics space: every substep asks the
+	# direct space state for the first hit along the segment, so fast rounds cannot
+	# tunnel and the hit shape is the real, rotated limb box.
+	var space := get_world_2d().direct_space_state
 	var alive: Array = []
 	for p in projectiles:
-		var steps: int = maxi(1, int(ceil(Vector2(p.vx, p.vy).length() * delta * 60.0 / 4.0)))
 		var dead := false
-		for s in steps:
-			p.pos += Vector2(p.vx, p.vy) * (delta * 60.0 / steps)
-			if p.get("rocket", false):
-				p.vy += 0.02
-			if p.get("grenade", false):
-				p.vy += 0.35
-				if p.pos.y >= GROUND_Y - 4.0:
-					explode(p.pos, 110.0, 1.11)
-					dead = true
-					break
-			if _hit_wall(p.pos):
-				if p.get("rocket", false):
-					explode(p.pos, 110.0, 1.25)
-				elif p.get("grenade", false):
-					explode(p.pos, 110.0, 1.11)
+		var budget: float = delta * 60.0
+		var guard := 0
+		while budget > 0.0005 and not dead and guard < 10:
+			guard += 1
+			var grav: float = float(p.get("gravity", 0.0))
+			p.vy = float(p.vy) + grav * minf(budget, 1.0)
+			var v := Vector2(float(p.vx), float(p.vy))
+			var seg: float = minf(v.length(), 7.0)
+			if v.length() < 0.0001:
 				dead = true
 				break
-			if _hit_bodies(p):
+			var to: Vector2 = p.pos + v.normalized() * seg
+			var q := PhysicsRayQueryParameters2D.create(p.pos, to, 3)
+			q.collide_with_areas = true
+			q.collide_with_bodies = true
+			q.hit_from_inside = true
+			var hit: Dictionary = space.intersect_ray(q)
+			if hit.is_empty():
+				p.pos = to
+				budget -= seg / maxf(v.length(), 0.001)
+				continue
+			var col: Object = hit.get("collider", null)
+			var at: Vector2 = hit.get("position", to)
+			p.pos = at
+			if col != null and col.has_meta("limb"):
+				var z: Node = col.get_meta("zombie")
+				var lt: String = str(col.get_meta("limb"))
+				var seen: Dictionary = p.get("hit_z", {})
+				var zid: int = z.get_instance_id() if is_instance_valid(z) else 0
 				if p.get("rocket", false):
-					explode(p.pos, 110.0, 1.25)
+					explode(at, 110.0, 1.25)
 					dead = true
-					break
-				if int(p.pierce) <= 0:
-					dead = true
-					break
-				p.pierce = int(p.pierce) - 1
+					continue
+				if is_instance_valid(z) and not z.dead and z.limbs[lt].active and not seen.has(zid):
+					seen[zid] = true
+					p["hit_z"] = seen
+					var fall: float = 1.0
+					var table: Array = p.get("falloff", [1.0])
+					if not table.is_empty():
+						fall = float(table[mini(int(p.get("hits", 0)), table.size() - 1)])
+					p["hits"] = int(p.get("hits", 0)) + 1
+					var dmg: float = float(p.energy) * fall
+					z.apply_damage(lt, dmg, signf(float(p.vx)), float(p.caliber), at, false,
+						float(p.get("bone_pen", 1.0)))
+					player_hitstop(1)
+					# muscle and bone eat the round: less energy and speed behind it
+					p.energy = float(p.energy) * float(p.get("pass_loss", 0.42))
+					p.vx = float(p.vx) * 0.86
+					p.vy = float(p.vy) * 0.86
+					p.pierce = int(p.pierce) - 1
+					if int(p.pierce) <= 0 or float(p.energy) < 1.5:
+						dead = true
+					else:
+						p.pos = at + v.normalized() * 0.9
+						budget -= seg / maxf(v.length(), 0.001)
+					continue
+				p.pos = at + v.normalized() * 0.9
+				budget -= seg / maxf(v.length(), 0.001)
+				continue
+			# world geometry
+			if p.get("rocket", false):
+				explode(at, 110.0, 1.25)
+			elif p.get("grenade", false):
+				explode(at, 110.0, 1.11)
+			dead = true
 		p.life -= delta * 60.0
 		if p.life <= 0.0:
 			dead = true
@@ -1503,6 +1631,9 @@ func _update_hud() -> void:
 	hud.alive_text.text = str(alive)
 	hud.kills_text.text = str(kills)
 	hud.weapon_text.text = w.name
+	hud.weapon_text.add_theme_font_size_override("font_size", 14 if str(w.name).length() <= 7 else 11)
+	if hud.weapon_icon != null and weapon_icons.has(w.id):
+		hud.weapon_icon.texture = weapon_icons[w.id]
 	if int(w.mag) > 0:
 		hud.ammo_text.text = "%d/%d" % [int(mags[w.id]), int(w.mag)]
 	else:
@@ -1911,7 +2042,14 @@ func _on_js_cmd(args: Array) -> void:
 		"god":
 			player.invuln_until = 1e12
 		"weapon":
-			select_weapon(int(arg))
+			var by_id := false
+			for wi in WEAPONS.size():
+				if str(WEAPONS[wi].id) == sarg:
+					select_weapon(wi)
+					by_id = true
+					break
+			if not by_id:
+				select_weapon(int(arg))
 		"dummy":
 			var dz := Node2D.new()
 			dz.set_script(load("res://scripts/zombie.gd"))

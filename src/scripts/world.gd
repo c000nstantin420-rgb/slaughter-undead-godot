@@ -32,6 +32,29 @@ func _ready() -> void:
 		obstacles.append(Rect2(s.x - s.w * 0.5, GROUND_Y - s.h, s.w, s.h))
 	_build_skyline()
 	z_index = -20
+	_build_colliders()
+
+
+func _build_colliders() -> void:
+	# the level is solid to the projectile raycaster: layer 1 = world geometry
+	var body := StaticBody2D.new()
+	body.name = "WorldColliders"
+	body.collision_layer = 1
+	body.collision_mask = 0
+	add_child(body)
+	var ground := CollisionShape2D.new()
+	var gshape := RectangleShape2D.new()
+	gshape.size = Vector2(40000.0, 40.0)
+	ground.shape = gshape
+	ground.position = Vector2(0.0, GROUND_Y + 20.0)
+	body.add_child(ground)
+	for o in obstacles:
+		var cs := CollisionShape2D.new()
+		var shape := RectangleShape2D.new()
+		shape.size = o.size
+		cs.shape = shape
+		cs.position = o.position + o.size * 0.5
+		body.add_child(cs)
 
 
 func _build_skyline() -> void:
