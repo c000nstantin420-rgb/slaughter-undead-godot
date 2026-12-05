@@ -21,6 +21,7 @@ var stick_aim: Control
 var grenade_text: Label
 var prev_btn: Button
 var next_btn: Button
+var vignette: TextureRect
 
 
 func _ready() -> void:
@@ -29,6 +30,16 @@ func _ready() -> void:
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_PASS
 	add_child(root)
+
+	# hurt vignette sits behind every HUD element
+	vignette = TextureRect.new()
+	vignette.texture = _make_vignette()
+	vignette.set_anchors_preset(Control.PRESET_FULL_RECT)
+	vignette.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	vignette.stretch_mode = TextureRect.STRETCH_SCALE
+	vignette.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	vignette.modulate = Color(1, 1, 1, 0)
+	root.add_child(vignette)
 
 	# top hairline with the green tick from the canvas HUD
 	var bar := ColorRect.new()
@@ -160,6 +171,18 @@ func _labels_in(pill: Panel, text: String) -> void:
 	pill.add_child(l)
 
 
+func _make_vignette() -> Texture2D:
+	var n := 96
+	var img := Image.create(n, n, false, Image.FORMAT_RGBA8)
+	for y in n:
+		for x in n:
+			var dx: float = (float(x) - n * 0.5) / (n * 0.5)
+			var dy: float = (float(y) - n * 0.5) / (n * 0.5)
+			var d: float = clampf(sqrt(dx * dx + dy * dy) - 0.45, 0.0, 1.0) / 0.55
+			img.set_pixel(x, y, Color(0.5, 0.0, 0.02, pow(d, 2.0) * 0.95))
+	return ImageTexture.create_from_image(img)
+
+
 func _label(parent: Control, pos: Vector2, size: int, col: Color) -> Label:
 	var l := Label.new()
 	l.position = pos
@@ -177,6 +200,10 @@ func update_hud(p, wid: String = "") -> void:
 	if p == null:
 		return
 	var frac: float = clampf(p.hp / p.max_hp, 0.0, 1.0)
+	if vignette != null:
+		var hurt: float = clampf((0.55 - frac) / 0.55, 0.0, 1.0)
+		var pulse: float = 0.85 + 0.15 * sin(Time.get_ticks_msec() / 160.0)
+		vignette.modulate = Color(1, 1, 1, hurt * 0.85 * pulse)
 	hp_bar.size.x = 118.0 * frac
 	hp_bar.color = Color("#30d158")
 	if frac <= 0.5:

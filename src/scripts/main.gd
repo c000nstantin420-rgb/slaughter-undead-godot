@@ -55,6 +55,8 @@ var last_shoot := -99999.0
 var burst_shots := 0
 var burst_pause_until := 0.0
 var muzzle := 0.0
+var recoil := 0.0
+var debug_freeze := false
 var shake := 0.0
 var cam_kick := Vector2.ZERO
 var cam_kick_v := Vector2.ZERO
@@ -110,6 +112,9 @@ var wall_decals: Array = []
 var blood_jets := 0
 var blood_stains := 0
 var blood_soft_tex: Texture2D
+var blood_trail_tex: Texture2D
+var blood_drop_tex: Texture2D
+var hitmark_tex: Texture2D
 var wound_drip_tex: Texture2D
 var weapon_icons: Dictionary = {}
 const WALL_DECAL_CAP := 160
@@ -125,6 +130,7 @@ var decals: Array = []
 var hitmarks: Array = []
 var decal_ring := 0
 var money: Array = []
+var casings: Array = []
 
 
 func _ready() -> void:
@@ -139,6 +145,9 @@ func _ready() -> void:
 	flame_soft_tex = _make_blob_tex(Color(1.0, 0.75, 0.35), 32)
 	smoke_soft_tex = _make_blob_tex(Color(0.35, 0.33, 0.33), 32)
 	blood_soft_tex = _make_blob_tex(Color(0.62, 0.04, 0.06), 18)
+	blood_trail_tex = _make_blood_trail()
+	blood_drop_tex = _make_drop_tex()
+	hitmark_tex = _make_hitmark_tex()
 	wound_drip_tex = _make_wound_drip()
 	for wid in ["pistol", "shotgun", "rifle", "rocket", "chainsaw", "flamethrower"]:
 		weapon_icons[wid] = _make_weapon_icon(wid)
@@ -262,6 +271,57 @@ func _make_wound_layer(rim: Color, core: Color) -> Texture2D:
 	return ImageTexture.create_from_image(img)
 
 
+func _make_hitmark_tex() -> Texture2D:
+	# a hollow cross with a bright core: reads as feedback, not as debris
+	var n := 13
+	var img := Image.create(n, n, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	var mid := (n - 1) / 2
+	for i in n:
+		var t: float = absf(float(i) - mid) / mid
+		var a: float = clampf(1.0 - t * 1.3, 0.0, 1.0)
+		img.set_pixel(i, mid, Color(1, 1, 1, a))
+		img.set_pixel(mid, i, Color(1, 1, 1, a))
+	for dx in range(-1, 2):
+		for dy in range(-1, 2):
+			img.set_pixel(mid + dx, mid + dy, Color(1, 1, 1, 1))
+	return ImageTexture.create_from_image(img)
+
+
+func _make_drop_tex() -> Texture2D:
+	# hard-edged droplet: a soft blob at 2 px reads as fog, this reads as liquid
+	var n := 9
+	var img := Image.create(n, n, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	for y in n:
+		for x in n:
+			var dx: float = (float(x) - (n - 1) * 0.5) / 3.0
+			var dy: float = (float(y) - (n - 1) * 0.5) / 3.2
+			var d: float = sqrt(dx * dx + dy * dy)
+			var a: float = clampf((1.0 - d) * 4.0, 0.0, 1.0)
+			if a > 0.02:
+				img.set_pixel(x, y, Color(1, 1, 1, a))
+	return ImageTexture.create_from_image(img)
+
+
+func _make_blood_trail() -> Texture2D:
+	# soft capsule: narrow at the tail, rounded head, so a fast droplet reads
+	# as a streak instead of a ball
+	var w := 14
+	var h := 5
+	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	for x in w:
+		var cx: float = (float(x) - w * 0.72) / (w * 0.32)
+		for y in h:
+			var cy: float = (float(y) - h * 0.5) / (h * 0.5)
+			var d: float = sqrt(cx * cx + cy * cy)
+			var a: float = clampf(1.0 - d, 0.0, 1.0)
+			a = a * a * (1.0 - float(x) / float(w) * 0.55)
+			img.set_pixel(x, y, Color(1, 1, 1, a))
+	return ImageTexture.create_from_image(img)
+
+
 func _make_blob_tex(tint: Color, size: int) -> Texture2D:
 	var img := Image.create(size, size, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
@@ -291,21 +351,32 @@ func _make_flame_aura() -> Texture2D:
 
 
 func _make_stump() -> Texture2D:
-	# severed cross-section: skin ring, dark flesh, white bone core
+	# torn stump: ragged flesh, a bone stub poking out, no concentric rings -
+	# a symmetric ring reads as a bullseye, not as a wound
 	var img := Image.create(32, 32, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
+	var flesh := Color(0.36, 0.06, 0.07)
+	var raw := Color(0.55, 0.13, 0.12)
+	var bone := Color(0.88, 0.83, 0.7)
 	for y in 32:
 		for x in 32:
-			var d: float = sqrt(pow(float(x) - 15.5, 2.0) + pow(float(y) - 15.5, 2.0)) / 15.0
-			if d <= 1.0:
-				var col := Color(0.42, 0.10, 0.10)
-				if d > 0.82:
-					col = Color(0.72, 0.30, 0.28)
-				elif d <= 0.34:
-					col = Color(0.94, 0.90, 0.80)
-				elif d <= 0.45:
-					col = Color(0.70, 0.10, 0.12)
-				img.set_pixel(x, y, col)
+			var dx: float = float(x) - 15.5
+			var dy: float = float(y) - 15.5
+			var a: float = atan2(dy, dx)
+			var r: float = sqrt(dx * dx + dy * dy)
+			var edge: float = 13.2 * (0.86 + 0.12 * sin(a * 3.0 + 1.1) + 0.08 * sin(a * 7.0 - 0.4))
+			if r > edge:
+				continue
+			var col := flesh
+			# raw, brighter tissue on the upper lip of the tear
+			if dy < -1.5 and r > edge * 0.62:
+				col = raw
+			# bone shard: an off-centre wedge, not a dot in the middle
+			var bx: float = dx - 2.2
+			var by: float = dy + 1.0
+			if bx > -3.2 and bx < 5.2 and absf(by + bx * 0.28) < 2.1:
+				col = bone
+			img.set_pixel(x, y, col)
 	return ImageTexture.create_from_image(img)
 
 
@@ -699,6 +770,8 @@ func kill_zombie(z: Node) -> void:
 	if z.dead:
 		return
 	kills += 1
+	hitstop = maxf(hitstop, 55.0)
+	shake = maxf(shake, 3.0)
 	z.become_corpse()
 	spawn_money(z.position)
 	if not corpses.has(z):
@@ -868,50 +941,89 @@ func add_wall_decal(o: Rect2, side: int, y: float, r: float) -> void:
 			old.queue_free()
 
 
+const BLOOD_TONES := [Color(0.46, 0.02, 0.03), Color(0.62, 0.03, 0.05), Color(0.78, 0.06, 0.08), Color(0.9, 0.12, 0.13)]
+
+
+func _blood_tone() -> Color:
+	return BLOOD_TONES[randi() % BLOOD_TONES.size()]
+
+
+func blood_droplet(pos: Vector2, vx: float, vy: float, size: float, life: float, trail: bool = false) -> Dictionary:
+	var p := _particle(pos, _blood_tone(), size, life)
+	p["node"].texture = blood_trail_tex if trail else blood_drop_tex
+	p["vx"] = vx
+	p["vy"] = vy
+	p["gravity"] = 0.5
+	p["drag"] = 0.04
+	p["splash"] = true
+	if trail:
+		p["align_vel"] = true
+		p["node"].rotation = Vector2(vx, vy).angle()
+	return p
+
+
 func blood_jet(pos: Vector2, dirx: float, diry: float, power: float = 1.0) -> void:
-	# arterial spurt: fast droplets that arc out of a stump
+	# arterial spurt: fast droplets that arc out of a stump and land as puddles
 	blood_jets += 1
-	var n: int = int(6.0 * power)
+	var n: int = int(7.0 * power)
 	for i in n:
-		var p := _particle(pos, Color(0.62, 0.02, 0.04), randf_range(1.4, 3.0), randf_range(1.2, 2.4))
-		p["node"].texture = blood_soft_tex
-		p["vx"] = dirx * randf_range(1.6, 5.2) * power + randf_range(-0.8, 0.8)
-		p["vy"] = diry * randf_range(1.2, 4.0) * power + randf_range(-1.6, 0.4)
-		p["gravity"] = 0.42
-	if randf() < 0.8:
-		add_decal(pos.x + dirx * randf_range(18, 60), GROUND_Y, 3.0 + randf() * 3.2, dirx)
+		var sp: float = randf_range(2.4, 6.4) * power
+		blood_droplet(pos, dirx * sp + randf_range(-0.7, 0.7), diry * sp + randf_range(-2.0, 0.2),
+			randf_range(1.5, 3.2), randf_range(0.8, 1.6), i % 3 == 0)
+	for i in 3:
+		var mist := _particle(pos, Color(0.55, 0.03, 0.05, 0.16), randf_range(1.0, 1.8), randf_range(0.10, 0.18))
+		mist["node"].texture = blood_soft_tex
+		mist["vx"] = dirx * randf_range(2.5, 5.0) + randf_range(-0.6, 0.6)
+		mist["vy"] = randf_range(-2.2, -0.4)
+		mist["gravity"] = -0.02
+	if randf() < 0.85:
+		add_decal(pos.x + dirx * randf_range(18, 70), GROUND_Y, 3.2 + randf() * 4.0, dirx)
 
 
 func blood_spray(pos: Vector2, dir: float, amount: float) -> void:
-	var n: int = maxi(1, int(round(5.0 * amount)))
+	# directional cone: fast core, slowed tail, a couple of stretched streaks
+	var n: int = maxi(2, int(round(7.0 * amount)))
 	for i in n:
-		var p := _particle(pos, Color(0.68, 0.03, 0.05), randf_range(1.0, 2.0), randf_range(0.3, 0.6))
-		p["node"].texture = blood_soft_tex
-		p["vx"] = dir * randf_range(0.6, 4.2) + randf_range(-1.5, 1.5)
-		p["vy"] = randf_range(-4.2, -0.6)
-	if randf() < 0.55:
-		add_decal(pos.x + randf_range(-10, 10), GROUND_Y, 6.0 + randf() * 6.0)
+		var sp: float = randf_range(2.0, 7.5) * maxf(0.6, amount)
+		var spread: float = randf_range(-0.55, 0.55)
+		blood_droplet(pos + Vector2(randf_range(-1.5, 1.5), randf_range(-1.5, 1.5)),
+			dir * sp + spread, randf_range(-5.0, -0.4) + spread * 0.8,
+			randf_range(1.2, 2.8), randf_range(0.34, 0.7), i < 3)
+	for i in 2:
+		var mist := _particle(pos, Color(0.6, 0.04, 0.05, 0.15), randf_range(0.9, 1.6), randf_range(0.09, 0.16))
+		mist["node"].texture = blood_soft_tex
+		mist["vx"] = dir * randf_range(2.4, 5.5)
+		mist["vy"] = randf_range(-1.6, -0.2)
+		mist["gravity"] = -0.03
+	if randf() < 0.45:
+		add_decal(pos.x + randf_range(-12, 12) + dir * randf_range(4, 26), GROUND_Y, 4.0 + randf() * 5.0, dir)
 
 
 func blood_burst(pos: Vector2, dir: float) -> void:
-	for i in 26:
-		var p := _particle(pos, Color(0.8, 0.04, 0.07), randf_range(1.5, 3.2), randf_range(2.0, 4.0))
-		p["node"].texture = blood_soft_tex
-		p["vx"] = dir * randf_range(1.5, 6.5) + randf_range(-2.5, 2.5)
-		p["vy"] = randf_range(-6.5, -1.0)
-	for i in 4:
-		add_decal(pos.x + randf_range(-22, 22), GROUND_Y, 8.0 + randf() * 10.0)
-	shake = maxf(shake, 2.6)
+	for i in 30:
+		var sp: float = randf_range(1.8, 7.0)
+		var up: float = randf_range(-7.0, -0.8)
+		blood_droplet(pos, dir * sp + randf_range(-2.6, 2.6), up,
+			randf_range(1.5, 3.4), randf_range(0.7, 1.4), i % 4 == 0)
+	for i in 6:
+		var mist := _particle(pos, Color(0.58, 0.03, 0.04, 0.17), randf_range(1.1, 2.0), randf_range(0.12, 0.2))
+		mist["node"].texture = blood_soft_tex
+		mist["vx"] = dir * randf_range(2.6, 6.0) + randf_range(-0.9, 0.9)
+		mist["vy"] = randf_range(-2.4, -0.2)
+		mist["gravity"] = -0.02
+	for i in 5:
+		add_decal(pos.x + randf_range(-26, 26), GROUND_Y, 7.0 + randf() * 11.0, dir)
+	shake = maxf(shake, 3.2)
 
 
-func spawn_gib(t: String, pos: Vector2, dir: float, col: Color, gw: float, gh: float, variant: String = "normal") -> void:
+func spawn_gib(t: String, pos: Vector2, dir: float, col: Color, gw: float, gh: float, variant: String = "normal", skin_tex: Texture2D = null) -> void:
 	# debris keeps the anatomy art and its outline, like the canvas limbs that
 	# lie around after a sever
 	var root := Node2D.new()
 	root.position = pos
 	root.z_index = 5
-	var tex: Texture2D = null
-	if anatomy_tex.has(variant) and anatomy_tex[variant].has(t):
+	var tex: Texture2D = skin_tex
+	if tex == null and anatomy_tex.has(variant) and anatomy_tex[variant].has(t):
 		tex = anatomy_tex[variant][t].get("skin", null)
 	if tex != null:
 		var sp := Sprite2D.new()
@@ -935,7 +1047,8 @@ func spawn_gib(t: String, pos: Vector2, dir: float, col: Color, gw: float, gh: f
 
 func spawn_skin_frag(pos: Vector2, dir: float, col: Color, amount: float) -> void:
 	for i in maxi(2, int(4.0 * amount)):
-		var p := _particle(pos, col, randf_range(1.8, 3.4), randf_range(0.5, 1.1))
+		var p := _particle(pos, col, randf_range(1.4, 2.8), randf_range(0.5, 1.1))
+		p["node"].rotation = randf_range(0.0, TAU)
 		p["vx"] = dir * randf_range(1.0, 4.5) + randf_range(-1.0, 1.0)
 		p["vy"] = randf_range(-4.0, -0.8)
 	if randf() < 0.5:
@@ -971,6 +1084,51 @@ func spawn_organ_gib(pos: Vector2, dir: float, col: Color, id: String) -> void:
 		if is_instance_valid(g.node):
 			g.node.queue_free()
 	blood_burst(pos, dir)
+
+
+func spawn_casing(pos: Vector2, dir: float) -> void:
+	var s := Sprite2D.new()
+	s.texture = white_tex
+	s.modulate = Color(0.85, 0.68, 0.3)
+	s.scale = Vector2(1.1, 2.4)
+	s.position = pos
+	s.z_index = 6
+	fx_root.add_child(s)
+	casings.append({node = s, vx = -dir * randf_range(0.6, 1.4), vy = randf_range(-3.0, -1.6),
+		rot = randf_range(-0.4, 0.4), grounded = false})
+	if casings.size() > 40:
+		var old: Dictionary = casings.pop_front()
+		if is_instance_valid(old.node):
+			old.node.queue_free()
+
+
+func spawn_impact(pos: Vector2, dir: float, hard: bool = false) -> void:
+	# grey dust + a couple of sparks so wall hits read as impacts
+	var n: int = 6 if hard else 3
+	for i in n:
+		var p := _particle(pos + Vector2(randf_range(-2, 2), randf_range(-3, 3)),
+			Color(0.55, 0.53, 0.5, 0.75), randf_range(1.4, 3.0), randf_range(0.25, 0.5))
+		p["node"].texture = smoke_soft_tex
+		p["vx"] = -dir * randf_range(0.2, 1.4) + randf_range(-0.4, 0.4)
+		p["vy"] = randf_range(-2.2, -0.2)
+		p["gravity"] = -0.05
+		p["drag"] = 0.1
+	if randf() < 0.6:
+		var sp := _particle(pos, Color(1.0, 0.85, 0.45), 1.2, 0.14)
+		sp["vx"] = -dir * randf_range(0.6, 2.2)
+		sp["vy"] = randf_range(-1.6, 0.4)
+		sp["gravity"] = 0.4
+
+
+func spawn_muzzle_smoke(dir: float) -> void:
+	for i in 2:
+		var p := _particle(player.position + Vector2(dir * 26.0, -8.0 + randf_range(-1.5, 1.5)),
+			Color(0.7, 0.68, 0.66, 0.45), randf_range(2.0, 3.4), randf_range(0.25, 0.45))
+		p["node"].texture = smoke_soft_tex
+		p["vx"] = dir * randf_range(1.0, 2.6)
+		p["vy"] = randf_range(-1.4, -0.2)
+		p["gravity"] = -0.03
+		p["drag"] = 0.08
 
 
 func spawn_money(pos: Vector2) -> void:
@@ -1036,9 +1194,9 @@ func add_hitmark(pos: Vector2, sever: bool) -> void:
 	if particles.size() > PARTICLE_CAP - 4:
 		return
 	var s := Sprite2D.new()
-	s.texture = white_tex
-	s.modulate = Color(1, 0.9, 0.85, 0.9) if not sever else Color(0.8, 0.05, 0.05)
-	s.scale = Vector2(5, 5) if sever else Vector2(3, 3)
+	s.texture = hitmark_tex
+	s.modulate = Color(1, 0.92, 0.9, 0.95) if not sever else Color(1.0, 0.12, 0.12)
+	s.scale = Vector2(1.6, 1.6) if sever else Vector2(1.1, 1.1)
 	s.position = pos
 	s.z_index = 8
 	fx_root.add_child(s)
@@ -1132,7 +1290,10 @@ func shoot() -> void:
 			gravity = float(w.get("gravity", 0.0)), pass_loss = float(w.get("pass_loss", 0.42)),
 			falloff = w.falloff, bone_pen = float(w.bone_pen), hit_z = {},
 		})
-	muzzle = 5.0
+	muzzle = 7.0
+	recoil = 1.0
+	spawn_muzzle_smoke(cos(player.aim_angle))
+	spawn_casing(player.position + Vector2(-cos(player.aim_angle) * 4.0, -10.0), -cos(player.aim_angle))
 	shake = maxf(shake, 4.0 if int(w.pellets) > 1 else 1.4)
 	var k: float = float(w.kick)
 	cam_kick_v.x -= cos(player.aim_angle) * k * 0.55
@@ -1298,6 +1459,21 @@ func update_projectiles(delta: float) -> void:
 	var alive: Array = []
 	for p in projectiles:
 		var dead := false
+		# tracer: one stretched sprite per round, kept a body-length behind it
+		if not p.has("trail") or not is_instance_valid(p.get("trail")):
+			var tr := Sprite2D.new()
+			tr.texture = blood_trail_tex
+			tr.modulate = Color(1.0, 0.88, 0.55, 0.45) if not p.get("grenade", false) else Color(0.85, 0.85, 0.85, 0.25)
+			tr.z_index = 6
+			fx_root.add_child(tr)
+			p["trail"] = tr
+		var trail: Sprite2D = p.get("trail")
+		if is_instance_valid(trail):
+			var tv := Vector2(float(p.vx), float(p.vy))
+			if tv.length() > 0.001:
+				trail.position = p.pos - tv.normalized() * 5.0
+				trail.rotation = tv.angle()
+				trail.scale = Vector2(clampf(tv.length() * 1.3, 4.0, 18.0) / 14.0, 1.0)
 		var budget: float = delta * 60.0
 		var guard := 0
 		while budget > 0.0005 and not dead and guard < 10:
@@ -1358,6 +1534,8 @@ func update_projectiles(delta: float) -> void:
 				budget -= seg / maxf(v.length(), 0.001)
 				continue
 			# world geometry
+			if not p.get("rocket", false) and not p.get("grenade", false):
+				spawn_impact(at, signf(float(p.vx)))
 			if p.get("rocket", false):
 				explode(at, 110.0, 1.25)
 			elif p.get("grenade", false):
@@ -1368,6 +1546,8 @@ func update_projectiles(delta: float) -> void:
 			dead = true
 		if not dead:
 			alive.append(p)
+		elif p.has("trail") and is_instance_valid(p.get("trail")):
+			p["trail"].queue_free()
 	projectiles = alive
 
 
@@ -1449,6 +1629,8 @@ func player_hitstop(_frames: int) -> void:
 var bridge_timer := 0.0
 
 func _process(delta: float) -> void:
+	if debug_freeze:
+		return
 	if delta > 0.05:
 		delta = 0.05
 	bridge_timer += delta
@@ -1462,8 +1644,10 @@ func _process(delta: float) -> void:
 		return
 	if hitstop > 0.0:
 		hitstop -= delta * 1000.0
+		delta *= 0.12
 	sim_time += delta * 1000.0
 	muzzle = maxf(0.0, muzzle - delta * 60.0)
+	recoil = maxf(0.0, recoil - delta * 7.0)
 	shake = maxf(0.0, shake - delta * 60.0 * 0.35)
 	cam_kick += cam_kick_v
 	cam_kick *= 0.86
@@ -1575,6 +1759,23 @@ func _update_fx(delta: float) -> void:
 			if m.node.position.y >= GROUND_Y - 2.0:
 				m.node.position.y = GROUND_Y - 2.0 + randf_range(-1.5, 1.5)
 				m.grounded = true
+	# shell casings bounce once and settle
+	for c in casings:
+		if not is_instance_valid(c.node):
+			continue
+		if c.grounded:
+			continue
+		c.node.position.x += c.vx * delta * 60.0
+		c.vy += 0.5 * delta * 60.0
+		c.node.position.y += c.vy * delta * 60.0
+		c.node.rotation += c.rot * delta * 60.0
+		if c.node.position.y > GROUND_Y - 1.0:
+			c.node.position.y = GROUND_Y - 1.0
+			c.vy = -c.vy * 0.35
+			c.vx *= 0.5
+			c.rot *= 0.5
+			if absf(c.vy) < 0.6:
+				c.grounded = true
 	# particles
 	var keep: Array = []
 	for p in particles:
@@ -1585,11 +1786,27 @@ func _update_fx(delta: float) -> void:
 			p.node.queue_free()
 			continue
 		p.node.position.x += p.vx * delta * 60.0
-		p.node.position.y = minf(p.node.position.y + p.vy * delta * 60.0, GROUND_Y - 1.0)
+		var ground_y: float = GROUND_Y - 1.0
+		var next_y: float = p.node.position.y + p.vy * delta * 60.0
+		if next_y >= ground_y and p.get("splash", false) and p.get("gravity", 0.0) > 0.0:
+			p.node.position.y = ground_y
+			if randf() < 0.55:
+				add_decal(p.node.position.x, GROUND_Y, clampf(p.size * 1.7, 2.0, 6.0), signf(p.vx))
+			p.life = minf(p.life, 0.06)
+		else:
+			p.node.position.y = minf(next_y, ground_y)
 		if p.vy < 0.0:
 			p.vy += p.get("gravity", 0.35) * delta * 60.0
+		var drag: float = p.get("drag", 0.0)
+		if drag > 0.0:
+			p.vx *= 1.0 - clampf(drag * delta * 60.0, 0.0, 0.5)
 		var k: float = clampf(p.life / p.max_life, 0.0, 1.0)
-		p.node.scale = Vector2(p.size, p.size) * (0.4 + k * 0.8)
+		if p.get("align_vel", false):
+			var v := Vector2(p.vx, p.vy)
+			p.node.rotation = v.angle()
+			p.node.scale = Vector2(clampf(p.size * (1.0 + v.length() * 0.12), 1.0, 4.2), p.size * 0.6) * (0.5 + k * 0.7)
+		else:
+			p.node.scale = Vector2(p.size, p.size) * (0.4 + k * 0.8)
 		p.node.modulate.a = k
 		keep.append(p)
 	particles = keep
@@ -1794,6 +2011,14 @@ func _clear_world() -> void:
 		if is_instance_valid(t.node):
 			t.node.queue_free()
 	blood_tiles.clear()
+	for pr in projectiles:
+		if pr.has("trail") and is_instance_valid(pr.get("trail")):
+			pr["trail"].queue_free()
+	projectiles.clear()
+	for c in casings:
+		if is_instance_valid(c.node):
+			c.node.queue_free()
+	casings.clear()
 
 
 func _run_scenario(name: String) -> void:
@@ -2059,6 +2284,32 @@ func _on_js_cmd(args: Array) -> void:
 			zombies.append(dz)
 			dz.frozen = true
 			dz.position = Vector2(player.position.x + 170.0, GROUND_Y - dz.h * 0.5)
+		"shoot":
+			last_shoot = -99999.0
+			shoot()
+		"unfreeze":
+			debug_freeze = false
+		"blood_freeze":
+			_clear_world()
+			var bz := Node2D.new()
+			bz.set_script(load("res://scripts/zombie.gd"))
+			bz.setup(self, player, "normal", player.position.x + 130.0)
+			bz.frozen = true
+			zombies_root.add_child(bz)
+			zombies.append(bz)
+			bz.position.y = GROUND_Y - bz.h * 0.5
+			bz._refresh_render()
+			player.aim_locked = true
+			player.aim_angle = (bz.limb_pos("torso") - (player.position + Vector2(0, -8))).angle()
+			select_weapon(1)
+			mags["shotgun"] = 8
+			reload_timer = 0.0
+			last_shoot = -99999.0
+			shoot()
+			var frames: int = int(arg) if arg > 0.0 else 10
+			for i in frames:
+				_process(1.0 / 60.0)
+			debug_freeze = true
 		"scenario":
 			_run_scenario(sarg if sarg != "" else "one_zombie")
 		"demo_gore":

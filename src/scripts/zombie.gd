@@ -83,6 +83,18 @@ var climb_obj: Rect2
 var climb_side := 1
 var chainsaw_stagger := 0.0
 var hit_since_spawn := 0
+var look_seed := 0
+var outfit: Dictionary = {}
+var dressed: Dictionary = {}
+
+const OUTFITS := [
+	{shirt = "#6b5540", trim = "#4d3d2d", pants = "#2f3a4a", shoe = "#1b1d22", hair = "#2a2118"},
+	{shirt = "#7c3f38", trim = "#5c2c27", pants = "#3a3428", shoe = "#15161a", hair = "#3a2a1c"},
+	{shirt = "#49586a", trim = "#333f4d", pants = "#2a2a30", shoe = "#101014", hair = "#1e1a16"},
+	{shirt = "#5a6b3f", trim = "#414e2c", pants = "#33363c", shoe = "#1a1a1e", hair = "#2e241a"},
+	{shirt = "#8a6a3a", trim = "#65502a", pants = "#2b3340", shoe = "#17181c", hair = "#241c14"},
+	{shirt = "#4d4a5a", trim = "#373545", pants = "#2c3a30", shoe = "#14151a", hair = "#332619"},
+]
 var corpse_mode := false
 var depth_scale := 1.0
 var depth_offset := 0.0
@@ -110,6 +122,8 @@ func setup(p_main: Node, p_player: Node, p_variant: String, p_x: float) -> void:
 	position = Vector2(p_x, main.GROUND_Y - 70.0)
 	vy = 3.0
 	leg_phase = randf() * TAU
+	look_seed = randi()
+	outfit = OUTFITS[absi(look_seed) % OUTFITS.size()].duplicate()
 	facing = -1
 
 
@@ -137,8 +151,17 @@ func _ready() -> void:
 		state = "CRAWLING"
 
 
+func ground_off() -> float:
+	# the art's lowest pixel is the sole of the leg, which sits 6 px above the
+	# sprite centre; without this the whole body floats over its own shadow
+	if prone:
+		return 0.0
+	return h * 0.5 - float(LIMB_DEF["legL"].oy + LIMB_DEF["legL"].h * 0.5) * scale_f
+
+
 func limb_pos(t: String) -> Vector2:
-	return position + Vector2(LIMB_DEF[t].ox, LIMB_DEF[t].oy) * scale_f
+	var d: Dictionary = LIMB_DEF[t]
+	return position + Vector2(float(d.ox) * scale_f, float(d.oy) * scale_f + ground_off())
 
 
 func limb_rect(t: String) -> Rect2:
@@ -364,7 +387,8 @@ func _spawn_stump(t: String) -> void:
 	sp.texture = main.stump_tex
 	# the cap belongs on the torso surface: putting it at the limb anchor leaves a
 	# bullseye floating in the air beside the body
-	sp.scale = Vector2.ONE * (float(LIMB_DEF[t].w) * 0.55 / 16.0)
+	sp.scale = Vector2.ONE * (float(LIMB_DEF[t].w) * 0.55 / 16.0) * randf_range(0.9, 1.12)
+	sp.rotation = randf_range(-0.5, 0.5)
 	# anchors are in zombie-local space, the same space the limb roots use
 	var t_oy: float = float(LIMB_DEF["torso"].oy)
 	var t_h: float = float(LIMB_DEF["torso"].h)
@@ -394,7 +418,7 @@ func sever(t: String, dir: float) -> void:
 	_spawn_stump(t)
 	var col: Color = Color(ZCOL[variant][t])
 	main.blood_burst(p, dir)
-	main.spawn_gib(t, p, dir, col, limbs[t].w, limbs[t].h, variant)
+	main.spawn_gib(t, p, dir, col, limbs[t].w, limbs[t].h, variant, dressed.get(t, null))
 	bleed = 150.0
 	bleed_clock = 0.0
 	if (t == "legL" or t == "legR") and not dead:
@@ -725,6 +749,126 @@ func _limb_color(t: String) -> Color:
 	return c
 
 
+
+func _dressed_skin(tex: Texture2D, t: String) -> Texture2D:
+	# The source art is bare anatomy. Stamp a per-body outfit on the skin image
+	# so clothes are punched by the same wound holes as the flesh underneath.
+	if tex == null:
+		return tex
+	if dressed.has(t):
+		return dressed[t]
+	var img: Image = tex.get_image()
+	if img == null:
+		return tex
+	img = img.duplicate()
+	if img.is_compressed():
+		img.decompress()
+	img.convert(Image.FORMAT_RGBA8)
+	var W: int = img.get_width()
+	var H: int = img.get_height()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = look_seed + hash(t)
+	var shirt := Color(str(outfit.get("shirt", "#6b5540")))
+	var trim := Color(str(outfit.get("trim", "#4d3d2d")))
+	var pants := Color(str(outfit.get("pants", "#2f3a4a")))
+	var shoe := Color(str(outfit.get("shoe", "#1b1d22")))
+	var hair := Color(str(outfit.get("hair", "#2a2118")))
+	var skin_c := img.get_pixel(clampi(int(W * 0.12), 0, W - 1), clampi(H - 3, 0, H - 1))
+	if skin_c.a < 0.2:
+		skin_c = img.get_pixel(clampi(int(W * 0.5), 0, W - 1), clampi(int(H * 0.5), 0, H - 1))
+	var blood := Color(0.36, 0.02, 0.03)
+	var paint := func(x: int, y: int, c: Color, a: float) -> void:
+		if x < 0 or y < 0 or x >= W or y >= H:
+			return
+		var base: Color = img.get_pixel(x, y)
+		if base.a < 0.35:
+			return
+		img.set_pixel(x, y, base.lerp(c, a))
+	var stain := func(cx: int, cy: int, rr: int) -> void:
+		for dx in range(-rr, rr + 1):
+			for dy in range(-rr, rr + 1):
+				if dx * dx + dy * dy <= rr * rr:
+					paint.call(cx + dx, cy + dy, blood, 0.55)
+	match t:
+		"torso":
+			var hem: int = int(H * 0.84)
+			for x in W:
+				var ragged: int = hem - rng.randi_range(0, int(H * 0.09))
+				for y in ragged:
+					paint.call(x, y, trim if y < int(H * 0.06) else shirt, 0.94)
+			# torn holes that show the skin under the fabric
+			for i in 2:
+				var tx: int = rng.randi_range(int(W * 0.15), int(W * 0.7))
+				var ty: int = rng.randi_range(int(H * 0.22), int(H * 0.7))
+				for dx in rng.randi_range(3, 6):
+					for dy in rng.randi_range(2, 4):
+						paint.call(tx + dx, ty + dy, skin_c, 0.92)
+			# collar ring and the shadow the head throws on the chest
+			for x in range(int(W * 0.3), int(W * 0.7)):
+				for y in range(0, maxi(2, int(H * 0.05))):
+					paint.call(x, y, trim.darkened(0.25), 0.8)
+			for x in range(int(W * 0.36), int(W * 0.64)):
+				for y in range(int(H * 0.05), int(H * 0.11)):
+					paint.call(x, y, Color(0.08, 0.09, 0.1), 0.45)
+			# gut wound: one big soaked patch on a third of the bodies
+			if rng.randf() < 0.5:
+				stain.call(rng.randi_range(int(W * 0.3), int(W * 0.7)), rng.randi_range(int(H * 0.45), int(H * 0.75)), rng.randi_range(4, 7))
+			for i in 3:
+				stain.call(rng.randi_range(int(W * 0.15), int(W * 0.85)), rng.randi_range(int(H * 0.2), int(H * 0.8)), rng.randi_range(1, 3))
+		"legL", "legR":
+			var pant_hem: int = int(H * 0.66)
+			for x in W:
+				var ragged2: int = pant_hem - rng.randi_range(0, int(H * 0.07))
+				for y in ragged2:
+					paint.call(x, y, pants, 0.94)
+			# ripped knee shows the flesh
+			if rng.randf() < 0.5:
+				var kx: int = rng.randi_range(int(W * 0.25), int(W * 0.6))
+				var ky: int = int(H * 0.42)
+				for dx in rng.randi_range(2, 4):
+					for dy in rng.randi_range(2, 3):
+						paint.call(kx + dx, ky + dy, skin_c, 0.9)
+			if rng.randf() < 0.3:
+				# torn trouser leg: a strip of bare shin above the boot
+				for x in range(int(W * 0.2), int(W * 0.7)):
+					for y in range(int(H * 0.7), int(H * 0.82)):
+						paint.call(x, y, skin_c.lightened(0.06), 0.85)
+			for x in W:
+				for y in range(int(H * 0.8), H):
+					paint.call(x, y, shoe, 0.95)
+			for y in range(int(H * 0.78), int(H * 0.81)):
+				for x in W:
+					paint.call(x, y, shoe.darkened(0.25), 0.7)
+			stain.call(rng.randi_range(int(W * 0.2), int(W * 0.8)), int(H * 0.55), rng.randi_range(1, 3))
+		"armL", "armR":
+			var sleeve: int = int(H * 0.34)
+			for x in W:
+				var ragged3: int = sleeve - rng.randi_range(0, int(H * 0.1))
+				for y in ragged3:
+					paint.call(x, y, shirt, 0.93)
+			if rng.randf() < 0.6:
+				stain.call(rng.randi_range(int(W * 0.2), int(W * 0.8)), rng.randi_range(int(H * 0.45), int(H * 0.85)), rng.randi_range(1, 3))
+		"head":
+			var hair_line: int = int(H * 0.3)
+			for x in W:
+				var hl: int = hair_line - rng.randi_range(0, int(H * 0.12))
+				for y in hl:
+					paint.call(x, y, hair, 0.95)
+			# sideburn / hanging hair strand
+			var sx: int = rng.randi_range(0, 2) * (W - 2)
+			for y in range(int(H * 0.22), int(H * 0.5)):
+				paint.call(sx, y, hair, 0.8)
+			# blood running out of the mouth
+			if rng.randf() < 0.7:
+				var mx: int = int(W * 0.5) + rng.randi_range(-2, 2)
+				for y in range(int(H * 0.58), int(H * 0.58) + rng.randi_range(3, 7)):
+					paint.call(mx, y, blood, 0.7)
+					paint.call(mx + 1, y, blood, 0.4)
+			stain.call(rng.randi_range(int(W * 0.15), int(W * 0.8)), rng.randi_range(int(H * 0.2), int(H * 0.45)), 2)
+	dressed[t] = ImageTexture.create_from_image(img)
+	return dressed[t]
+
+
 func _build_render() -> void:
 	# Three stacked sprites per limb, generated from the canvas renderer's own
 	# anatomy art: organ at the bottom, bone above it, skin on top. Wound holes
@@ -732,7 +876,8 @@ func _build_render() -> void:
 	# original drawAnatomyWounds().
 	var sh := Sprite2D.new()
 	sh.texture = main.shadow_tex
-	sh.scale = Vector2(maxf(10.0, w * 0.62) / 16.0, 0.9)
+	sh.scale = Vector2(maxf(12.0, w * 0.8) / 16.0, 1.0)
+	sh.modulate = Color(1, 1, 1, 0.45)
 	sh.position = Vector2(0, h * 0.5)
 	add_child(sh)
 	shadow_node = sh
@@ -762,6 +907,8 @@ func _build_render() -> void:
 			var tex: Texture2D = null
 			if atlas.has(t):
 				tex = atlas[t].get(layer, null)
+			if layer == "skin" and tex != null:
+				tex = _dressed_skin(tex, t)
 			if tex == null:
 				continue
 			var sp := Sprite2D.new()
@@ -921,7 +1068,7 @@ func _refresh_render() -> void:
 		if not root.visible:
 			continue
 		var d: Dictionary = LIMB_DEF[t]
-		var pos := Vector2(float(d.ox) * scale_f, float(d.oy) * scale_f + bob * (0.5 if t != "head" else 1.0) + body_y + depth_offset)
+		var pos := Vector2(float(d.ox) * scale_f, float(d.oy) * scale_f + bob * (0.5 if t != "head" else 1.0) + body_y + depth_offset + ground_off())
 		var rot := 0.0
 		if prone and (t == "torso" or t == "armL" or t == "armR"):
 			rot = PI * 0.5

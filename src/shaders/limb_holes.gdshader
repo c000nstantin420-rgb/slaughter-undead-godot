@@ -42,8 +42,12 @@ void fragment() {
 			float r = length(rel) / max(tear, 0.55);
 			// antialiased instead of discard: the layer below stays clean
 			cover *= smoothstep(0.94, 1.12, r);
-			// the tissue closes over the wound: darken a band around the tear
-			shade = max(shade, 1.0 - smoothstep(1.05, 1.75, r));
+			// the tissue closes over the wound: darken a band around the tear,
+			// heavier on the lower lip where the blood runs, so the hole does not
+			// read as a symmetric bullseye
+			float down = clamp(0.5 + 0.5 * sin(ang), 0.0, 1.0);
+			float band = (1.0 - smoothstep(1.05, 1.75, r)) * (0.45 + 0.55 * down);
+			shade = max(shade, band);
 		}
 		// blood runs down the body from the lower lip; drawn inside the sprite so
 		// it can never hang off the limb into thin air
@@ -67,7 +71,7 @@ void fragment() {
 			float band = 1.0 - smoothstep(width * 0.55, width, abs(rel.x - wobble));
 			run = max(run, band * (1.0 - t * 0.35));
 		}
-		vec3 fresh = vec3(0.34, 0.02, 0.04);
+		vec3 fresh = vec3(0.27, 0.015, 0.03);
 		vec3 clot = vec3(0.12, 0.012, 0.02);
 		// right at the edge it is wet and bright, further out it clots dark
 		vec3 rim = mix(fresh, clot, clamp(shade * 1.15, 0.0, 1.0));

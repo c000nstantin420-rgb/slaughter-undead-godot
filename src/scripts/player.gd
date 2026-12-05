@@ -18,6 +18,7 @@ var can_jump := true
 var aim_angle := 0.0
 var invuln_until := 0.0
 var hurt_flash := 0.0
+var aim_locked := false
 var walk_phase := 0.0
 var joy_x := 0.0
 var joy_aim := Vector2.ZERO
@@ -50,7 +51,9 @@ func _physics_process(delta: float) -> void:
 	if absf(vx) < 0.04:
 		vx = 0.0
 
-	if joy_aim.length() > 0.22:
+	if aim_locked:
+		pass
+	elif joy_aim.length() > 0.22:
 		aim_angle = joy_aim.angle()
 	else:
 		var mouse_world: Vector2 = get_global_mouse_position()
@@ -138,24 +141,48 @@ func _draw() -> void:
 		var rot: float = (swing if side < 0 else -swing) * fx
 		draw_set_transform(Vector2(6.0 * side, 20.0), rot, Vector2(1, 1))
 		draw_rect(Rect2(-4.5, -11.0, 9.0, 22.0), Color("#243040") if side < 0 else Color("#2d3b4d"))
+		draw_rect(Rect2(-4.5, 6.5, 9.0, 4.5), Color("#12161d"))
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
+	# hips bridge the torso and the legs
+	draw_rect(Rect2(-8.5, 0.5, 17.0, 13.0), Color("#1b2530"))
 	# torso + head
 	var lean: float = clampf(vx / SPEED, -1.0, 1.0) * 0.05
 	draw_set_transform(Vector2(0, -12.0), lean, Vector2(1, 1))
 	draw_rect(Rect2(-11, -13, 22, 26), shirt)
+	draw_rect(Rect2(-11, -13, 22, 3.2), shirt.lightened(0.12))
+	draw_rect(Rect2(4, -13, 7, 26), shirt.darkened(0.18))
 	draw_rect(Rect2(-6, -11, 4, 19), Color(1, 1, 1, 0.08))
+	draw_rect(Rect2(-11, 8.5, 22, 2.6), Color("#1a222c"))
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 	draw_set_transform(Vector2(0, -32.0), lean * 0.5, Vector2(1, 1))
+	# round skull to match the zombie heads, with a shaded edge
 	draw_circle(Vector2.ZERO, 8.0, skin)
-	draw_circle(Vector2(-2.4, -2.6), 3.2, skin.lightened(0.10))
+	draw_circle(Vector2(-2.2, -2.4), 3.0, skin.lightened(0.10))
+	draw_arc(Vector2.ZERO, 7.6, -0.6, 2.6, 10, skin.darkened(0.14), 1.2)
+	var hair := Color("#2b2119")
+	var cap := PackedVector2Array()
+	for i in 13:
+		var a: float = PI + PI * float(i) / 12.0
+		cap.append(Vector2(cos(a) * 7.9, sin(a) * 7.9))
+	cap.append(Vector2(7.2, -3.2))
+	cap.append(Vector2(-7.2, -3.2))
+	draw_colored_polygon(cap, hair)
+	# eye toward the aim, plus a mouth line
+	var eye_x: float = 3.0 * fx
+	draw_circle(Vector2(eye_x, 1.4), 1.8, Color(0.96, 0.96, 0.99))
+	draw_circle(Vector2(eye_x + 0.7 * fx, 1.4), 0.9, Color("#101018"))
+	draw_rect(Rect2(eye_x - 1.4, 4.6, 2.8, 0.9), Color(0.42, 0.24, 0.2))
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 	# gun arm toward the aim
-	var hand := Vector2(cos(aim_angle) * 14.0, -14.0 + sin(aim_angle) * 10.0)
+	var kick: float = (main.recoil if main != null else 0.0) * 3.0
+	var hand := Vector2(cos(aim_angle) * (14.0 - kick), -14.0 + sin(aim_angle) * (10.0 - kick * 0.5))
 	draw_set_transform(hand, aim_angle, Vector2(1, 1))
 	draw_rect(Rect2(-3, -3, 7, 6), skin)
+	draw_rect(Rect2(-3, -3, 7, 1.6), skin.lightened(0.12))
+	draw_circle(Vector2(1.4, 0.6), 2.0, skin.darkened(0.06))
 	# the held weapon changes with the loadout instead of always being a pistol
 	var wid: String = "pistol"
 	if main != null and main.has_method("current_weapon"):
@@ -183,9 +210,17 @@ func _draw() -> void:
 		_:
 			draw_rect(Rect2(2, -2.5, 18, 5), Color("#2a2f36"))
 			draw_rect(Rect2(2, -2.5, 18, 1.5), Color(1, 1, 1, 0.12))
-	if main.muzzle > 0.0:
-		draw_circle(Vector2(21, 0), 3.6, Color("#ffd36b"))
-		draw_circle(Vector2(21, 0), 1.8, Color(1, 1, 0.85))
+	if main.muzzle > 0.15:
+		var m: float = clampf(main.muzzle / 7.0, 0.0, 1.0)
+		var flash := PackedVector2Array()
+		for i in 8:
+			var a2: float = TAU * float(i) / 8.0
+			var rr: float = (3.0 + 5.0 * m) if i % 2 == 0 else (1.4 + 1.8 * m)
+			flash.append(Vector2(21.0 + cos(a2) * rr * 1.7, sin(a2) * rr))
+		draw_colored_polygon(flash, Color(1.0, 0.8, 0.35, 0.92))
+		draw_circle(Vector2(21, 0), 1.2 + 2.0 * m, Color(1, 1, 0.92))
+		# hot streak out of the barrel
+		draw_rect(Rect2(21.0, -0.9 * m, 9.0 * m, 1.8 * m), Color(1.0, 0.9, 0.6, 0.85 * m))
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 	# other arm

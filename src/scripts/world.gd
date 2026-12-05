@@ -96,6 +96,13 @@ func _draw() -> void:
 			continue
 		_draw_block(sx, GROUND_Y - b.dy - b.h, b.w, b.h, Color("#181828"), Color("#11111d"),
 			Color("#202033"), 12.0, 8.0, GROUND_Y)
+		var lit: int = int(absf(b.x)) % 3
+		if lit == 0 and b.h > 100.0:
+			for i in 3:
+				for j in 2:
+					var wx: float = sx + 12.0 + i * (b.w - 30.0) / 2.4
+					var wy: float = GROUND_Y - b.dy - b.h + 18.0 + j * 26.0
+					draw_rect(Rect2(wx, wy, 5, 3), Color(0.55, 0.45, 0.2, 0.35))
 	# mid ruins
 	for b in skyline:
 		var sx: float = b.x - cam_x * 0.12
@@ -104,16 +111,31 @@ func _draw() -> void:
 		_draw_block(sx + 30.0, GROUND_Y - b.dy * 0.55 - b.h * 0.6, b.w * 0.82, b.h * 0.6,
 			Color("#101020"), Color("#0b0b16"), Color("#161628"), 10.0, 6.0, GROUND_Y)
 	_draw_floor(left, right)
-	# spawn signage on the back wall
+	# industrial wall plates instead of a debug caption
 	for anchor in [760.0, 1950.0, 3150.0, 4350.0, 5550.0, 6750.0, 7950.0, 9100.0]:
 		if anchor < left - 200 or anchor > right + 200:
 			continue
-		draw_string(ThemeDB.fallback_font, Vector2(anchor, GROUND_Y - 58), "SPAWN ZONE ->",
-			HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.48, 0.16, 0.16, 0.6))
+		_draw_sign(anchor, GROUND_Y - 74.0)
 	for o in obstacles:
 		if o.position.x + o.size.x < left - 90 or o.position.x > right + 90:
 			continue
 		_draw_obstacle(o)
+
+
+func _draw_sign(x: float, y: float) -> void:
+	# riveted hazard plate: dark steel, a red stripe and three chevrons
+	draw_rect(Rect2(x, y, 84, 20), Color(0.11, 0.11, 0.17))
+	draw_rect(Rect2(x, y, 84, 2), Color(0.22, 0.22, 0.3))
+	draw_rect(Rect2(x, y + 18, 84, 2), Color(0.06, 0.06, 0.1))
+	draw_rect(Rect2(x + 3, y + 4, 4, 12), Color(0.45, 0.09, 0.1, 0.9))
+	for i in 2:
+		draw_rect(Rect2(x + 54 + i * 12, y + 6, 6, 2), Color(0.32, 0.09, 0.1, 0.85))
+		draw_rect(Rect2(x + 57 + i * 12, y + 9, 6, 2), Color(0.32, 0.09, 0.1, 0.85))
+		draw_rect(Rect2(x + 54 + i * 12, y + 12, 6, 2), Color(0.32, 0.09, 0.1, 0.85))
+	for i in 4:
+		draw_rect(Rect2(x + 12 + i * 10, y + 7, 5, 6), Color(0.2, 0.2, 0.26))
+	draw_rect(Rect2(x + 2, y + 2, 1, 1), Color(0.35, 0.35, 0.42))
+	draw_rect(Rect2(x + 81, y + 2, 1, 1), Color(0.35, 0.35, 0.42))
 
 
 func _draw_floor(left: float, right: float) -> void:
@@ -193,3 +215,17 @@ func _draw_obstacle(o: Rect2) -> void:
 	while i2 * 22.0 < h:
 		draw_rect(Rect2(x + 6, y + i2 * 22.0, w - 12, 2), Color(1, 1, 1, 0.05))
 		i2 += 1
+	# per-crate dressing so the street is not a row of clones
+	var pick: int = int(absf(x)) % 4
+	if pick == 0 and h > 30.0:
+		for i in int(w / 12.0):
+			draw_rect(Rect2(x + 4 + i * 12, y + h - 12, 6, 6), Color(0.55, 0.42, 0.12, 0.55))
+	elif pick == 1:
+		draw_rect(Rect2(x + 6, y + 8, w * 0.3, 3), Color(0.35, 0.16, 0.1, 0.5))
+		draw_rect(Rect2(x + 10, y + 12, w * 0.18, 2), Color(0.3, 0.13, 0.08, 0.45))
+	elif pick == 2 and w > 40.0:
+		var sx0: float = x + w * 0.55
+		for i in 3:
+			draw_rect(Rect2(sx0 + i * 7, y + 10, 4, 4), Color(0.45, 0.12, 0.1, 0.55))
+	else:
+		draw_rect(Rect2(x + 8, y + 6, w - 16, 1.5), Color(0.6, 0.62, 0.72, 0.25))
