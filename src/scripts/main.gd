@@ -797,7 +797,11 @@ func next_wave() -> void:
 	wave += 1
 	# The GDScript path carried one node per zombie and topped out at 70; the Rust
 	# horde holds hundreds, so waves scale with it instead of against it.
-	var per_wave: int = 4 if horde != null else 1
+	# the horde backend was stress-tested at 4x; for play the ramp is: 9 bodies in
+	# wave 1, 12 in wave 2, then 2x and 3x so the pistol has a chance to start
+	var per_wave: int = 1
+	if horde != null:
+		per_wave = 1 if wave <= 2 else (2 if wave <= 6 else 3)
 	wave_total = (6 + wave * 3) * per_wave
 	spawn_queue = wave_total
 	spawn_delay = 0.0
@@ -2298,7 +2302,7 @@ func _push_state() -> void:
 		"hp": round(player.hp * 10.0) / 10.0, "zombies": alive,
 		"fps": Engine.get_frames_per_second(), "weapon": current_weapon().name,
 		"ammo": int(mags.get(current_weapon().id, 0)), "grenades": grenades,
-		"engine": "godot", "version": "0.3.2",
+		"engine": "godot", "version": "0.3.3",
 		"gibs": gibs.size(), "decals": decals.size(), "corpses": corpses.size(),
 		"projectiles": projectiles.size(), "particles": particles.size(),
 		"target": _nearest_target_viewport(),
