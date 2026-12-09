@@ -19,6 +19,8 @@ var fps_text: Label
 var stick_move: Control
 var stick_aim: Control
 var grenade_text: Label
+var wire_text: Label
+var sound_btn: Button
 var prev_btn: Button
 var next_btn: Button
 var vignette: TextureRect
@@ -72,15 +74,15 @@ func _ready() -> void:
 	# counters
 	var wave_pill := _pill(root, Vector2(238, 18), Vector2(96, 34))
 	_labels_in(wave_pill, "WAVE")
-	wave_text = _label(wave_pill, Vector2(8, 16), 15, Color(0.97, 0.97, 0.99))
+	wave_text = _centre_label(wave_pill, 15, Color(0.97, 0.97, 0.99), 96.0)
 
 	var body_pill := _pill(root, Vector2(342, 18), Vector2(120, 34))
 	_labels_in(body_pill, "ZOMBIES")
-	alive_text = _label(body_pill, Vector2(8, 16), 15, Color(0.97, 0.97, 0.99))
+	alive_text = _centre_label(body_pill, 15, Color(0.97, 0.97, 0.99), 120.0)
 
 	var kill_pill := _pill(root, Vector2(470, 18), Vector2(96, 34))
 	_labels_in(kill_pill, "KILLS")
-	kills_text = _label(kill_pill, Vector2(8, 16), 15, Color(0.97, 0.97, 0.99))
+	kills_text = _centre_label(kill_pill, 15, Color(0.97, 0.97, 0.99), 96.0)
 
 	# weapon pill (bottom right, like the touch action button)
 	var wp_pill := _pill(root, Vector2(498, 408), Vector2(142, 46), Color("#0a84ff"), 0.20)
@@ -109,7 +111,39 @@ func _ready() -> void:
 	prev_btn = _touch_button(root, Vector2(452, 408), Vector2(42, 46), "<")
 	next_btn = _touch_button(root, Vector2(712, 408), Vector2(42, 46), ">")
 	var gr_pill := _pill(root, Vector2(646, 408), Vector2(60, 46), Color("#ff9f0a"), 0.22)
-	grenade_text = _label(gr_pill, Vector2(10, 12), 16, Color("#ffb340"))
+	grenade_text = _centre_label(gr_pill, 16, Color("#ffb340"), 60.0)
+	grenade_text.position.y = 12
+
+	# wire charge sits above the grenade pill, like the canvas action cluster
+	var wire_pill := _pill(root, Vector2(398, 408), Vector2(46, 46), Color("#c2c6cf"), 0.22)
+	wire_text = _centre_label(wire_pill, 16, Color("#d8dbe2"), 46.0)
+	wire_text.position.y = 10
+	var wire_cap := Label.new()
+	wire_cap.text = "WIRE"
+	wire_cap.position = Vector2(0, 30)
+	wire_cap.size = Vector2(46, 12)
+	wire_cap.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	wire_cap.add_theme_font_size_override("font_size", 8)
+	wire_cap.add_theme_color_override("font_color", Color(0.6, 0.62, 0.68))
+	wire_pill.add_child(wire_cap)
+	wire_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	sound_btn = Button.new()
+	sound_btn.text = "SND"
+	sound_btn.position = Vector2(706, 18)
+	sound_btn.size = Vector2(50, 34)
+	sound_btn.focus_mode = Control.FOCUS_NONE
+	sound_btn.add_theme_font_size_override("font_size", 11)
+	var sbs := StyleBoxFlat.new()
+	sbs.bg_color = Color(0.03, 0.03, 0.05, 0.72)
+	sbs.border_color = Color(1, 1, 1, 0.10)
+	sbs.set_border_width_all(1)
+	sbs.set_corner_radius_all(9)
+	sound_btn.add_theme_stylebox_override("normal", sbs)
+	sound_btn.add_theme_stylebox_override("hover", sbs)
+	sound_btn.add_theme_stylebox_override("pressed", sbs)
+	sound_btn.add_theme_color_override("font_color", Color(0.80, 0.82, 0.86))
+	root.add_child(sound_btn)
 
 	banner = _label(root, Vector2(0, 120), 30, Color(0.93, 0.93, 0.95, 0.92))
 	banner.size = Vector2(780, 44)
@@ -162,6 +196,22 @@ func _pill(parent: Control, pos: Vector2, size: Vector2, border: Color = Color(1
 	return p
 
 
+func _centre_label(pill: Panel, size: int, col: Color, width: float) -> Label:
+	var l := Label.new()
+	l.position = Vector2(0, 14)
+	l.size = Vector2(width, 20)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	l.add_theme_font_size_override("font_size", size)
+	l.add_theme_color_override("font_color", col)
+	l.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.85))
+	l.add_theme_constant_override("shadow_offset_x", 1)
+	l.add_theme_constant_override("shadow_offset_y", 1)
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pill.add_child(l)
+	return l
+
+
 func _labels_in(pill: Panel, text: String) -> void:
 	var l := Label.new()
 	l.text = text
@@ -211,6 +261,13 @@ func update_hud(p, wid: String = "") -> void:
 	if frac <= 0.25:
 		hp_bar.color = Color("#ff453a")
 	hp_text.text = "%d" % int(ceil(p.hp))
+
+
+func set_wire(charges: int) -> void:
+	if wire_text == null:
+		return
+	wire_text.text = str(charges)
+	wire_text.add_theme_color_override("font_color", Color("#d8dbe2") if charges > 0 else Color(0.45, 0.45, 0.5))
 
 
 func show_stick(is_aim: bool, origin: Vector2, vec: Vector2) -> void:

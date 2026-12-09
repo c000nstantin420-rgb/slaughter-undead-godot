@@ -110,6 +110,7 @@ func take_damage(dmg: float, dir: float) -> void:
 	if main.sim_time < invuln_until or main.state != "playing":
 		return
 	hp = maxf(0.0, hp - dmg)
+	main.audio.play("player_hurt", position)
 	invuln_until = main.sim_time + 900.0
 	vx += dir * 2.4
 	hurt_flash = 220.0
@@ -118,6 +119,32 @@ func take_damage(dmg: float, dir: float) -> void:
 	main.add_decal(position.x, main.GROUND_Y, 7.0 + randf() * 5.0)
 	if hp <= 0.0:
 		main.end_game()
+
+
+func hair_cap() -> PackedVector2Array:
+	# Every vertex is a consecutive sample of one arc, and the closing edge is the
+	# chord between the two ends: a plain circular segment. Do NOT append corners
+	# computed as sqrt(R^2 - y^2) — they land exactly on the circle, the polygon
+	# becomes self-touching, the triangulator rejects it and *nothing* is drawn
+	# ("Invalid polygon data, triangulation failed", once per frame). The 0.2 rad
+	# overhang keeps the hairline above the eye (y = -1.57 at R 7.9).
+	var cap := PackedVector2Array()
+	var start_a := PI + 0.2
+	var end_a := TAU - 0.2
+	for i in 15:
+		var a: float = start_a + (end_a - start_a) * float(i) / 14.0
+		cap.append(Vector2(cos(a) * 7.9, sin(a) * 7.9))
+	return cap
+
+
+func flash_polygon(amount: float) -> PackedVector2Array:
+	var m: float = clampf(amount, 0.0, 1.0)
+	var flash := PackedVector2Array()
+	for i in 8:
+		var a2: float = TAU * float(i) / 8.0
+		var rr: float = (3.0 + 5.0 * m) if i % 2 == 0 else (1.4 + 1.8 * m)
+		flash.append(Vector2(21.0 + cos(a2) * rr * 1.7, sin(a2) * rr))
+	return flash
 
 
 func _draw() -> void:
@@ -161,14 +188,17 @@ func _draw() -> void:
 	draw_circle(Vector2.ZERO, 8.0, skin)
 	draw_circle(Vector2(-2.2, -2.4), 3.0, skin.lightened(0.10))
 	draw_arc(Vector2.ZERO, 7.6, -0.6, 2.6, 10, skin.darkened(0.14), 1.2)
-	var hair := Color("#2b2119")
-	var cap := PackedVector2Array()
-	for i in 13:
-		var a: float = PI + PI * float(i) / 12.0
-		cap.append(Vector2(cos(a) * 7.9, sin(a) * 7.9))
-	cap.append(Vector2(7.2, -3.2))
-	cap.append(Vector2(-7.2, -3.2))
-	draw_colored_polygon(cap, hair)
+	# dark hair needs a readable tone: #2b2119 vanished into the night backdrop
+	var hair := Color("#43342a")
+	draw_colored_polygon(hair_cap(), hair)
+	# a straight hairline reads as a skullcap: a fringe at the front, a nape at
+	# the back and two tufts break the dome
+	draw_rect(Rect2(5.1, -2.6, 2.9, 2.4), hair)
+	draw_rect(Rect2(-8.4, -1.8, 3.2, 5.4), hair)
+	draw_circle(Vector2(-7.0, 3.2), 1.4, hair)
+	draw_circle(Vector2(-1.7, -7.1), 1.5, hair)
+	draw_circle(Vector2(1.2, -7.3), 1.4, hair)
+	draw_arc(Vector2.ZERO, 6.4, PI + 0.55, TAU - 0.55, 12, Color(1, 1, 1, 0.12), 1.1)
 	# eye toward the aim, plus a mouth line
 	var eye_x: float = 3.0 * fx
 	draw_circle(Vector2(eye_x, 1.4), 1.8, Color(0.96, 0.96, 0.99))
@@ -212,12 +242,7 @@ func _draw() -> void:
 			draw_rect(Rect2(2, -2.5, 18, 1.5), Color(1, 1, 1, 0.12))
 	if main.muzzle > 0.15:
 		var m: float = clampf(main.muzzle / 7.0, 0.0, 1.0)
-		var flash := PackedVector2Array()
-		for i in 8:
-			var a2: float = TAU * float(i) / 8.0
-			var rr: float = (3.0 + 5.0 * m) if i % 2 == 0 else (1.4 + 1.8 * m)
-			flash.append(Vector2(21.0 + cos(a2) * rr * 1.7, sin(a2) * rr))
-		draw_colored_polygon(flash, Color(1.0, 0.8, 0.35, 0.92))
+		draw_colored_polygon(flash_polygon(m), Color(1.0, 0.8, 0.35, 0.92))
 		draw_circle(Vector2(21, 0), 1.2 + 2.0 * m, Color(1, 1, 0.92))
 		# hot streak out of the barrel
 		draw_rect(Rect2(21.0, -0.9 * m, 9.0 * m, 1.8 * m), Color(1.0, 0.9, 0.6, 0.85 * m))

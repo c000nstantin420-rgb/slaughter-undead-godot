@@ -4,6 +4,7 @@ extends CanvasLayer
 signal start_pressed
 signal resume_pressed
 signal restart_pressed
+signal sound_toggled
 
 var menu_root: Control
 var pause_root: Control
@@ -14,6 +15,7 @@ var menu_bg: ColorRect
 var title: Label
 var subtitle: Label
 var hint: Label
+var sound_btn: Button
 
 
 func _ready() -> void:
@@ -28,20 +30,39 @@ func _ready() -> void:
 	menu_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	menu_root.add_child(menu_bg)
 
-	title = _big_label(menu_root, "SLAUGHTER", 68, Color("#e51f26"), 92)
-	title = _big_label(menu_root, "UNDEAD", 68, Color("#f2e9e0"), 152)
-	subtitle = _big_label(menu_root, "ONE SURVIVOR. ONE ROAD. NO MERCY.", 13, Color(0.6, 0.55, 0.55), 236)
+	# painted backdrop + portrait, behind every label
+	var art := Control.new()
+	art.set_script(load("res://scripts/menu_art.gd"))
+	art.set_anchors_preset(Control.PRESET_FULL_RECT)
+	menu_root.add_child(art)
+
+	_left_label(menu_root, "A BLOOD-SOAKED SURVIVAL", 12, Color(0.80, 0.24, 0.24), 66, 96)
+	_left_label(menu_root, "SLAUGHTER", 64, Color("#f2e9e0"), 62, 116)
+	_left_label(menu_root, "UNDEAD", 64, Color("#e51f26"), 62, 178)
+	_left_label(menu_root, "ONE MODE. NO MERCY.", 14, Color(0.66, 0.60, 0.60), 66, 272)
+
 	var btn := Button.new()
-	btn.text = "START ENDLESS MODE"
-	btn.position = Vector2(260, 300)
-	btn.size = Vector2(260, 54)
+	btn.text = "ENDLESS MODE"
+	btn.position = Vector2(66, 312)
+	btn.size = Vector2(292, 58)
 	_style_button(btn)
 	btn.pressed.connect(func() -> void: start_pressed.emit())
 	menu_root.add_child(btn)
+	_left_label(menu_root, "SURVIVE THE HORDE", 11, Color(0.55, 0.50, 0.50), 66, 378)
 
-	hint = _big_label(menu_root, "A/D move   •   SPACE jump   •   MOUSE aim   •   CLICK shoot", 12, Color(0.55, 0.5, 0.5), 380)
-	_big_label(menu_root, "1-6 weapons   •   R reload   •   G grenade   •   ESC pause", 12, Color(0.45, 0.42, 0.42), 402)
-	_big_label(menu_root, "v0.2.0 godot", 11, Color(0.35, 0.33, 0.33), 456)
+	hint = _left_label(menu_root, "WASD / LEFT STICK   ·   MOUSE / RIGHT STICK   ·   1-6 WEAPONS", 11, Color(0.55, 0.50, 0.50), 66, 416)
+	_left_label(menu_root, "B BARBED WIRE   ·   G GRENADE   ·   R RELOAD   ·   ESC PAUSE", 11, Color(0.45, 0.42, 0.42), 66, 436)
+	_left_label(menu_root, "v0.3.0", 11, Color(0.40, 0.36, 0.36), 690, 466)
+
+	sound_btn = Button.new()
+	sound_btn.text = "SOUND: ON"
+	sound_btn.position = Vector2(636, 22)
+	sound_btn.size = Vector2(118, 34)
+	sound_btn.focus_mode = Control.FOCUS_NONE
+	sound_btn.add_theme_font_size_override("font_size", 11)
+	_style_button(sound_btn)
+	sound_btn.pressed.connect(func() -> void: sound_toggled.emit())
+	menu_root.add_child(sound_btn)
 
 	# ---------- pause ----------
 	var pause_bg := ColorRect.new()
@@ -97,6 +118,26 @@ func _big_label(parent: Control, text: String, size: int, col: Color, y: int) ->
 	l.add_theme_constant_override("shadow_offset_y", 3)
 	parent.add_child(l)
 	return l
+
+
+func _left_label(parent: Control, text: String, size: int, col: Color, x: int, y: int) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.position = Vector2(x, y)
+	l.size = Vector2(380, size + 12)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	l.add_theme_font_size_override("font_size", size)
+	l.add_theme_color_override("font_color", col)
+	l.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
+	l.add_theme_constant_override("shadow_offset_x", 2)
+	l.add_theme_constant_override("shadow_offset_y", 2)
+	parent.add_child(l)
+	return l
+
+
+func set_sound(on: bool) -> void:
+	if sound_btn != null:
+		sound_btn.text = "SOUND: ON" if on else "SOUND: OFF"
 
 
 func _style_button(b: Button) -> void:

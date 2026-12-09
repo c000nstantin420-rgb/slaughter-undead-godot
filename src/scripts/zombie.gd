@@ -31,6 +31,7 @@ const STEP_UP := 28.0
 const ATTACK_ANIM_MS := 520.0
 const LIMBLESS_BLEEDOUT_MS := 3200.0
 const CLIMB_SPEED := 2.6
+const BARBED_WIRE_SLOW := 0.08
 const GRAVITY := 0.55
 
 var main: Node
@@ -76,11 +77,13 @@ var aura: Sprite2D
 var burn_tick := 0.0
 var stumble := 0.0
 var climb_cd := 0.0
+var wire_slow := 0.0
 var hop_cd := 0.0
 var is_climbing := false
 var climb_top := 0.0
 var climb_obj: Rect2
 var climb_side := 1
+var climb_land_x := 0.0
 var chainsaw_stagger := 0.0
 var hit_since_spawn := 0
 var look_seed := 0
@@ -306,6 +309,7 @@ func apply_damage(t: String, dmg: float, dir: float, caliber: float = 3.2, hit_p
 		hit_pos = limb_pos(t)
 	if t == "head":
 		dmg *= 1.25
+	main.audio.play("zombie_hurt", position, -6.0, 0.9 + randf() * 0.25)
 	var cal: float = clampf(caliber if caliber > 0.0 else 3.2, 1.2, 14.0)
 	var wound := _wound_at(t, hit_pos, cal)
 	var dir_v := Vector2(dir, 0.0)
@@ -541,6 +545,10 @@ func _update_state(f: float, delta: float) -> bool:
 		state = "HEADLESS"
 		speed = (crawl_speed * 0.85) if prone else (base_speed * 0.9)
 	speed *= _organ_speed_factor()
+	if wire_slow > 0.0:
+		# barbed wire: snagged at a crawl, exactly like the canvas build (x0.08)
+		speed *= BARBED_WIRE_SLOW
+	wire_slow = maxf(0.0, wire_slow - delta)
 	if is_climbing:
 		_update_climb(f)
 		if is_climbing:
@@ -691,10 +699,29 @@ func _wall_is_goal(o: Rect2) -> bool:
 
 
 func _start_climb(o: Rect2) -> void:
+	# one climber per wall segment: two bodies snapping to the same edge climbed
+	# through each other and read as a glitch
+	for other in main.zombies:
+		if other == self or not is_instance_valid(other) or other.dead:
+			continue
+		if other.is_climbing and other.climb_obj == o and absf(other.position.y - position.y) < 30.0:
+			climb_cd = 240.0
+			return
 	is_climbing = true
 	climb_top = o.position.y
 	climb_obj = o
 	climb_side = 1 if position.x >= o.position.x + o.size.x * 0.5 else -1
+	# put the body against the wall it is grabbing: rising in mid-air a body-width
+	# away from the ledge read as floating, not as climbing
+	var half_w: float = w * 0.5
+	if climb_side > 0:
+		position.x = o.position.x + o.size.x + half_w * 0.55
+	else:
+		position.x = o.position.x - half_w * 0.55
+	# where it ends up on the ledge, just inside the edge
+	var inner_lo: float = o.position.x + half_w * 0.7
+	var inner_hi: float = o.position.x + o.size.x - half_w * 0.7
+	climb_land_x = clampf(position.x - climb_side * (half_w * 1.5), inner_lo, inner_hi)
 	state = "CLIMBING"
 	vx = 0.0
 	vy = 0.0
@@ -711,8 +738,13 @@ func _update_climb(f: float) -> void:
 		return
 	position.y -= CLIMB_SPEED * f
 	leg_phase += 0.14 * f
+	# drift onto the ledge instead of ending up beside it
+	var land_dx: float = climb_land_x - position.x
+	if absf(land_dx) > 1.2 * f:
+		position.x += clampf(land_dx, -1.2 * f, 1.2 * f)
 	if position.y <= target_y:
 		position.y = target_y
+		position.x = climb_land_x
 		vy = 0.0
 		vx = 0.0
 		is_climbing = false
@@ -1086,6 +1118,9 @@ func _refresh_render() -> void:
 			rot = -0.38 + sw * 0.18
 		if is_climbing and (t == "legL" or t == "legR"):
 			rot += climb_side * 0.26 * sin(leg_phase * 0.85)
+		if is_climbing and (t == "armL" or t == "armR"):
+			# both arms up on the ledge, alternating as the body pulls itself over
+			rot = -1.15 + (0.18 if t == "armL" else -0.18) + sin(leg_phase * 1.2) * 0.12
 		rot += float(limbs[t].kick) * 0.5
 		root.position = pos
 		root.rotation = rot

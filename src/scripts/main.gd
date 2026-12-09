@@ -5,7 +5,17 @@ extends Node2D
 const GROUND_Y := 447.0
 const LEVEL_W := 9315.0
 const ZOMBIE_CAP := 70
+## Horde backends: the Rust extension is desktop-only (no web build), the
+## GDScript horde (scripts/horde_gd.gd) has the same API and runs in the browser.
+## false = GDScript MultiMesh horde, true = Rust gdextension when it loads.
+const RUST_HORDE := false
+## Pseudo-2D: the level and the characters are drawn in 3D by scripts/voxel_view.gd,
+## the gameplay stays 2D and the HUD stays a CanvasLayer.
+const VOXEL_MODE := true
+const HORDE_CAP := 700
 const RELOAD_MS := 1000.0
+const WIRE_WIDTH := 79.0
+const WIRE_RECHARGE_WAVES := 3
 const HEAD_DAMAGE_MULT := 1.25
 const FLAME_RANGE := 176.0
 const FLAME_SPREAD := 0.42
@@ -66,6 +76,11 @@ var chainsaw_active := false
 var chainsaw_timer := 0.0
 var flame_timer := 0.0
 var hitstop := 0.0
+var audio: Node
+var wire_charges := 1
+var wire_ready_wave := 0
+var wire_fields: Array = []
+var wire_shots: Array = []
 
 # touch sticks (mobile): left half moves, right half aims and fires
 const TOUCH_RADIUS := 62.0
@@ -122,6 +137,9 @@ const BLOOD_TILE := 64
 var blood_tiles: Dictionary = {}
 var blood_z: int = -4
 var zombies: Array = []
+var horde: Node2D = null
+var horde_attack_cd := 0.0
+var voxel_view: Node3D = null
 var corpses: Array = []
 var projectiles: Array = []
 var gibs: Array = []
@@ -135,6 +153,11 @@ var casings: Array = []
 
 func _ready() -> void:
 	randomize()
+	audio = Node.new()
+	audio.set_script(load("res://scripts/audio.gd"))
+	audio.name = "Audio"
+	add_child(audio)
+	audio.call_deferred("warm")
 	white_tex = _make_white()
 	head_tex = _make_head()
 	wound_tex = _make_wound()
@@ -170,6 +193,26 @@ func _ready() -> void:
 	add_child(blood_root)
 	zombies_root = Node2D.new()
 	add_child(zombies_root)
+	var backend := ""
+	if RUST_HORDE and ClassDB.class_exists("HordeRenderer"):
+		horde = ClassDB.instantiate("HordeRenderer")
+		backend = "rust"
+	else:
+		horde = preload("res://scripts/horde_gd.gd").new()
+		backend = "gdscript"
+	horde.name = "Horde"
+	add_child(horde)
+	horde.configure(HORDE_CAP)
+	horde.set_ground(GROUND_Y)
+	horde.set_cull_rect(Rect2(-80.0, -240.0, float(LEVEL_W) + 160.0, 900.0))
+	var boxes := PackedFloat32Array()
+	for o in world.obstacles:
+		boxes.append(o.position.x)
+		boxes.append(o.position.y)
+		boxes.append(o.size.x)
+		boxes.append(o.size.y)
+	horde.set_obstacles(boxes)
+	print("HORDE_READY backend=", backend, " cap=", HORDE_CAP, " obstacles=", world.obstacles.size())
 	fx_root = Node2D.new()
 	add_child(fx_root)
 
@@ -186,10 +229,25 @@ func _ready() -> void:
 	hud = CanvasLayer.new()
 	hud.set_script(load("res://scripts/hud.gd"))
 	add_child(hud)
+	hud.sound_btn.pressed.connect(toggle_mute)
 
 	menu = CanvasLayer.new()
 	menu.set_script(load("res://scripts/menu.gd"))
 	add_child(menu)
+	if VOXEL_MODE:
+		voxel_view = preload("res://scripts/voxel_view.gd").new()
+		voxel_view.name = "VoxelView"
+		add_child(voxel_view)
+		voxel_view.setup(self)
+		# the 2D gameplay keeps running, only the presentation moved to 3D
+		world.visible = false
+		blood_root.visible = false
+		fx_root.visible = false
+		zombies_root.visible = false
+		player.visible = false
+		if horde != null and horde.has_method("set_rendering"):
+			horde.set_rendering(false)
+		print("VOXEL_MODE_READY")
 	await get_tree().process_frame
 	hud.prev_btn.pressed.connect(func() -> void:
 		btn_prev += 1
@@ -199,11 +257,16 @@ func _ready() -> void:
 		cycle_weapon(1))
 	menu.start_pressed.connect(start_game)
 	menu.resume_pressed.connect(func() -> void: set_paused(false))
+	menu.sound_toggled.connect(func() -> void:
+		toggle_mute()
+		menu.set_sound(not audio.muted))
 	menu.restart_pressed.connect(start_game)
 	menu.show_menu()
 
 	for w in WEAPONS:
 		mags[w.id] = w.mag
+	if not rocket_unlocked:
+		audio.play("pickup")
 	rocket_unlocked = true
 	_bridge()
 	_update_camera(1.0)
@@ -657,6 +720,8 @@ func start_game() -> void:
 			m.node.queue_free()
 	money.clear()
 	zombies.clear()
+	if horde != null:
+		horde.clear()
 	gibs.clear()
 	particles.clear()
 	decals.clear()
@@ -697,11 +762,20 @@ func start_game() -> void:
 
 
 func end_game() -> void:
+	audio.play("death")
 	if state == "dead":
 		return
 	state = "dead"
 	chainsaw_active = false
 	menu.show_over(wave, kills)
+
+
+func toggle_mute() -> void:
+	audio.set_muted(not audio.muted)
+	if hud != null and hud.sound_btn != null:
+		hud.sound_btn.text = "SND" if not audio.muted else "OFF"
+		hud.sound_btn.add_theme_color_override("font_color",
+			Color(0.80, 0.82, 0.86) if not audio.muted else Color(0.45, 0.45, 0.5))
 
 
 func set_paused(v: bool) -> void:
@@ -719,11 +793,18 @@ func set_paused(v: bool) -> void:
 
 func next_wave() -> void:
 	wave += 1
-	wave_total = 6 + wave * 3
+	# The GDScript path carried one node per zombie and topped out at 70; the Rust
+	# horde holds hundreds, so waves scale with it instead of against it.
+	var per_wave: int = 4 if horde != null else 1
+	wave_total = (6 + wave * 3) * per_wave
 	spawn_queue = wave_total
 	spawn_delay = 0.0
 	wave_active = true
 	grenades = mini(6, grenades + 1)
+	audio.play("wave")
+	if wire_charges <= 0 and wire_ready_wave > 0 and wave >= wire_ready_wave:
+		wire_charges = 1
+		wire_ready_wave = 0
 	if wave == 5:
 		rocket_unlocked = true
 		hud.show_banner("WAVE 5\nROCKET LAUNCHER IN INVENTORY", 2800.0)
@@ -732,6 +813,20 @@ func next_wave() -> void:
 
 
 func spawn_zombie() -> void:
+	if horde != null:
+		if horde.count() >= HORDE_CAP:
+			return
+		var rx: float = clampf(player.position.x - (400.0 + randf() * 170.0), 48.0, LEVEL_W - 48.0)
+		var vi := 0
+		var roll := randf()
+		if roll < 0.16:
+			vi = 2
+		elif roll < 0.30:
+			vi = 3
+		elif roll < 0.50:
+			vi = 1
+		horde.spawn_at(Vector2(rx, GROUND_Y - 20.0), vi)
+		return
 	if zombies.size() >= ZOMBIE_CAP:
 		return
 	if spawn_cluster_left <= 0:
@@ -1277,6 +1372,7 @@ func shoot() -> void:
 	if sim_time - last_shoot < w.cooldown:
 		return
 	last_shoot = sim_time
+	audio.play("shot_" + str(w.id), player.position)
 	mags[w.id] = int(mags[w.id]) - 1
 	if int(mags[w.id]) <= 0:
 		start_reload(w)
@@ -1316,6 +1412,7 @@ func update_specials(delta: float, trigger: bool) -> void:
 		mags.flamethrower = int(mags.flamethrower) - 1
 		if int(mags.flamethrower) <= 0:
 			start_reload(w)
+		audio.play("flame", player.position + Vector2(cos(player.aim_angle) * 30.0, -8.0), -4.0)
 		_flame_spray()
 	elif w.behavior == "chainsaw":
 		if not trigger:
@@ -1327,6 +1424,7 @@ func update_specials(delta: float, trigger: bool) -> void:
 		if chainsaw_timer > 0.0:
 			return
 		chainsaw_timer = float(w.cooldown)
+		audio.play("chainsaw", player.position, -2.0, 0.94 + randf() * 0.12)
 		_chainsaw_strike(w)
 	elif w.behavior == "rocket":
 		chainsaw_active = false
@@ -1347,6 +1445,7 @@ func update_specials(delta: float, trigger: bool) -> void:
 			pierce = 0, hit = {}, rocket = true, caliber = 0.0, id = "rocket",
 			energy = 0.0, gravity = 0.02, hit_z = {},
 		})
+		audio.play("rocket", player.position, -1.0)
 		shake = maxf(shake, 3.0)
 		cam_kick_v.x -= cos(a) * 3.0
 		cam_kick_v.y -= sin(a) * 2.0
@@ -1358,6 +1457,19 @@ func _chainsaw_strike(w: Dictionary) -> void:
 	var a: float = player.aim_angle
 	var start: Vector2 = player.position + Vector2(0, -8) + Vector2(cos(a), sin(a)) * 12.0
 	var end: Vector2 = player.position + Vector2(0, -8) + Vector2(cos(a), sin(a)) * 56.0
+	if horde != null:
+		var rust_hits := 0
+		for i in 4:
+			var saw_index: int = horde.damage_segment(start, end, 8.0, float(w.dmg))
+			if saw_index < 0:
+				break
+			rust_hits += 1
+			blood_burst(horde.last_hit(), 0.18)
+			if voxel_view != null:
+				voxel_view.hit_fx(saw_index, horde.last_hit(), 0.8)
+		if rust_hits > 0:
+			shake = maxf(shake, 1.1 + minf(1.2, rust_hits * 0.25))
+		return
 	var hits := 0
 	for z in zombies:
 		if z.dead or hits >= 4:
@@ -1388,6 +1500,11 @@ func _flame_spray() -> void:
 			Color(1.0, 0.5 + randf() * 0.3, 0.1), randf_range(3.0, 6.0), 0.5)
 		p["vx"] = cos(a) * randf_range(6.0, 12.0)
 		p["vy"] = sin(a) * randf_range(6.0, 12.0) - 1.0
+	if horde != null:
+		var cone := player.position + Vector2(cos(player.aim_angle), sin(player.aim_angle)) * FLAME_RANGE * 0.45
+		horde.ignite_near(cone, FLAME_RANGE * 0.55, 1.2)
+		horde.damage_radius(cone, FLAME_RANGE * 0.35, 9.0)
+		return
 	for z in zombies:
 		if z.dead:
 			continue
@@ -1405,10 +1522,71 @@ func _flame_spray() -> void:
 				z.apply_damage(t, 3.0, signf(d.x), 1.4, z.limb_pos(t))
 
 
+# ---------------------------------------------------------------- barbed wire
+
+## One charge, thrown at the aim like the canvas build: it lands, becomes a
+## slowing field (x0.08) for one wave and recharges every three waves.
+func throw_wire() -> void:
+	if state != "playing" or wire_charges <= 0:
+		return
+	wire_charges -= 1
+	wire_ready_wave = wave + WIRE_RECHARGE_WAVES
+	audio.play("wire", player.position)
+	var a: float = player.aim_angle
+	wire_shots.append({
+		pos = player.position + Vector2(cos(a) * 18.0, -10.0 + sin(a) * 18.0),
+		vx = cos(a) * 6.0,
+		vy = sin(a) * 6.0 - 6.0,
+		life = 90.0,
+	})
+
+
+func deploy_wire(x: float) -> void:
+	var w: float = WIRE_WIDTH
+	var fx: float = clampf(x, w * 0.5 + 4.0, LEVEL_W - w * 0.5 - 4.0)
+	var node := Node2D.new()
+	node.set_script(load("res://scripts/wire.gd"))
+	node.position = Vector2(fx, GROUND_Y)
+	node.set("w", w)
+	add_child(node)
+	node.queue_redraw()
+	wire_fields.append({node = node, x = fx, w = w, expires = wave + 1})
+	audio.play("wire", Vector2(fx, GROUND_Y), -2.0, 0.88)
+	for i in 6:
+		var pt := _particle(Vector2(fx + randf_range(-w * 0.4, w * 0.4), GROUND_Y - 4.0), Color(0.55, 0.52, 0.5), 2.0, 0.4)
+		pt["vx"] = randf_range(-0.6, 0.6)
+		pt["vy"] = randf_range(-1.6, -0.4)
+
+
+func _update_wire(delta: float) -> void:
+	var alive: Array = []
+	for sh in wire_shots:
+		sh.life = float(sh.life) - delta * 60.0
+		sh.vy = float(sh.vy) + 0.55 * delta * 60.0
+		sh.pos = Vector2(float(sh.pos.x) + float(sh.vx) * delta * 60.0, float(sh.pos.y) + float(sh.vy) * delta * 60.0)
+		if float(sh.pos.y) >= GROUND_Y or float(sh.life) <= 0.0:
+			deploy_wire(float(sh.pos.x))
+		else:
+			alive.append(sh)
+	wire_shots = alive
+	var keep: Array = []
+	for f in wire_fields:
+		if wave > int(f.expires):
+			if is_instance_valid(f.node):
+				f.node.queue_free()
+			continue
+		keep.append(f)
+		for z in zombies:
+			if is_instance_valid(z) and not z.dead and absf(z.position.x - float(f.x)) < float(f.w) * 0.5 + 8.0:
+				z.wire_slow = 0.16
+	wire_fields = keep
+
+
 func throw_grenade() -> void:
 	if grenades <= 0 or state != "playing":
 		return
 	grenades -= 1
+	audio.play("throw", player.position)
 	var a: float = player.aim_angle - 0.35
 	projectiles.append({
 		pos = player.position + Vector2(0, -12), vx = cos(a) * 7.0, vy = sin(a) * 7.0 - 2.0,
@@ -1418,6 +1596,11 @@ func throw_grenade() -> void:
 
 
 func explode(pos: Vector2, radius: float, scale: float) -> void:
+	audio.play("explode", pos, 2.0)
+	if horde != null:
+		horde.damage_radius(pos, radius, 220.0 * scale)
+		_explode_fx(pos)
+		return
 	# ported from WeaponSystem.explode: every limb of every body takes
 	# (260 * falloff^0.55 + 20) * scale, with a wide blast caliber
 	shake = maxf(shake, 10.0)
@@ -1455,6 +1638,9 @@ func update_projectiles(delta: float) -> void:
 	# Projectiles are swept through Godot's physics space: every substep asks the
 	# direct space state for the first hit along the segment, so fast rounds cannot
 	# tunnel and the hit shape is the real, rotated limb box.
+	if horde != null:
+		_update_projectiles_rust(delta)
+		return
 	var space := get_world_2d().direct_space_state
 	var alive: Array = []
 	for p in projectiles:
@@ -1551,6 +1737,97 @@ func update_projectiles(delta: float) -> void:
 	projectiles = alive
 
 
+## Projectiles against the Rust horde: same sweep, same energy/pierce rules, but
+## the hit test is one damage_segment call instead of a physics raycast against
+## per-limb collision shapes.
+func _update_projectiles_rust(delta: float) -> void:
+	var alive: Array = []
+	for p in projectiles:
+		var dead := false
+		if not p.has("trail") or not is_instance_valid(p.get("trail")):
+			var tr := Sprite2D.new()
+			tr.texture = blood_trail_tex
+			tr.modulate = Color(1.0, 0.88, 0.55, 0.45) if not p.get("grenade", false) else Color(0.85, 0.85, 0.85, 0.25)
+			tr.z_index = 6
+			fx_root.add_child(tr)
+			p["trail"] = tr
+		var trail: Sprite2D = p.get("trail")
+		if is_instance_valid(trail):
+			var tv := Vector2(float(p.vx), float(p.vy))
+			if tv.length() > 0.001:
+				trail.position = p.pos - tv.normalized() * 5.0
+				trail.rotation = tv.angle()
+				trail.scale = Vector2(clampf(tv.length() * 1.3, 4.0, 18.0) / 14.0, 1.0)
+		var budget: float = delta * 60.0
+		var guard := 0
+		while budget > 0.0005 and not dead and guard < 10:
+			guard += 1
+			var grav: float = float(p.get("gravity", 0.0))
+			p.vy = float(p.vy) + grav * minf(budget, 1.0)
+			var v := Vector2(float(p.vx), float(p.vy))
+			var seg: float = minf(v.length(), 7.0)
+			if v.length() < 0.0001:
+				dead = true
+				break
+			var to: Vector2 = p.pos + v.normalized() * seg
+			if _hit_wall(to):
+				p.pos = to
+				if not p.get("rocket", false) and not p.get("grenade", false):
+					spawn_impact(to, signf(float(p.vx)))
+				if p.get("rocket", false):
+					explode(to, 110.0, 1.25)
+				elif p.get("grenade", false):
+					explode(to, 110.0, 1.11)
+				dead = true
+				break
+			var hit_index: int = horde.damage_segment(p.pos, to, 3.0, float(p.energy))
+			if hit_index >= 0:
+				var at: Vector2 = horde.last_hit()
+				blood_burst(at, 0.22)
+				if voxel_view != null:
+					voxel_view.hit_fx(hit_index, at, 1.0)
+				player_hitstop(1)
+				if p.get("rocket", false):
+					explode(at, 110.0, 1.25)
+					dead = true
+					break
+				p.energy = float(p.energy) * float(p.get("pass_loss", 0.42))
+				p.vx = float(p.vx) * 0.86
+				p.vy = float(p.vy) * 0.86
+				p.pierce = int(p.pierce) - 1
+				if int(p.pierce) <= 0 or float(p.energy) < 1.5:
+					dead = true
+					break
+				p.pos = at + v.normalized() * 0.9
+				budget -= seg / maxf(v.length(), 0.001)
+				continue
+			p.pos = to
+			budget -= seg / maxf(v.length(), 0.001)
+		p.life -= delta * 60.0
+		if p.life <= 0.0:
+			dead = true
+		if not dead:
+			alive.append(p)
+		elif p.has("trail") and is_instance_valid(p.get("trail")):
+			p["trail"].queue_free()
+	projectiles = alive
+
+
+func _explode_fx(pos: Vector2) -> void:
+	if voxel_view != null:
+		var i := 0
+		while i < 4:
+			voxel_view.blood_from_2d(pos + Vector2(randf_range(-40.0, 40.0), randf_range(-20.0, 10.0)), 1.6)
+			i += 1
+	for i in 26:
+		var p := _particle(pos, Color(1.0, 0.6 + randf() * 0.3, 0.15), randf_range(3.0, 7.0), randf_range(0.35, 0.7))
+		p["vx"] = randf_range(-6, 6)
+		p["vy"] = randf_range(-7, 2)
+	for i in 8:
+		add_decal(pos.x + randf_range(-30, 30), GROUND_Y, 9.0 + randf_range(0.0, 12.0))
+	add_ground_fire(pos, 34.0, 6.0)
+
+
 func _hit_wall(pos: Vector2) -> bool:
 	if pos.y >= GROUND_Y:
 		return true
@@ -1615,7 +1892,12 @@ func _hit_bodies(p: Dictionary) -> bool:
 	var dmg: float = float(p.dmg) * fall
 	if best_t == "head":
 		dmg *= HEAD_DAMAGE_MULT
+	var had: bool = best_z.limbs[best_t].active
 	best_z.apply_damage(best_t, dmg, signf(p.vx), float(p.caliber), p.pos, false, float(p.get("bone_pen", 1.0)))
+	if had and not best_z.limbs[best_t].active:
+		audio.play("sever", p.pos, -1.0)
+	else:
+		audio.play("hit", p.pos, -5.0, 0.9 + randf() * 0.2)
 	player_hitstop(1)
 	return true
 
@@ -1655,6 +1937,7 @@ func _process(delta: float) -> void:
 
 	update_reload(delta)
 	_update_fire(delta)
+	_update_wire(delta)
 
 	joy_move_vec = touch_move_vec if touch_move_id != -1 else Vector2.ZERO
 	joy_aim_vec = touch_aim_vec if touch_aim_id != -1 else Vector2.ZERO
@@ -1669,6 +1952,25 @@ func _process(delta: float) -> void:
 		shoot()
 
 	_update_waves(delta)
+	if horde != null:
+		horde.set_target(player.position)
+		horde.set_avoid(player.position, 18.0)
+		horde_attack_cd = maxf(0.0, horde_attack_cd - delta)
+		if horde_attack_cd <= 0.0 and state == "playing":
+			var attackers: int = mini(horde.enemies_near(player.position, 56.0), 6)
+			if attackers > 0:
+				horde_attack_cd = 0.95
+				if sim_time >= player.invuln_until:
+					var bite: float = (7.0 + randf() * 4.0) * float(attackers)
+					player.take_damage(bite, 1.0 if randf() > 0.5 else -1.0)
+		for death_pos in horde.take_kills():
+			kills += 1
+			hitstop = maxf(hitstop, 55.0)
+			shake = maxf(shake, 3.0)
+			blood_burst(death_pos + Vector2(0, -8), 0.4)
+			if voxel_view != null:
+				voxel_view.pool_from_2d(death_pos)
+			spawn_money(death_pos)
 	for z in zombies:
 		if is_instance_valid(z) and not z.dead:
 			pass
@@ -1676,6 +1978,8 @@ func _process(delta: float) -> void:
 	_separate_from_player()
 	update_projectiles(delta)
 	_update_camera(delta)
+	if voxel_view != null:
+		voxel_view.sync(delta)
 	_update_hud()
 
 
@@ -1687,9 +1991,12 @@ func _update_waves(delta: float) -> void:
 			spawn_queue -= 1
 			spawn_delay = 110.0
 	var alive := 0
-	for z in zombies:
-		if is_instance_valid(z) and not z.dead:
-			alive += 1
+	if horde != null:
+		alive = horde.alive_count()
+	else:
+		for z in zombies:
+			if is_instance_valid(z) and not z.dead:
+				alive += 1
 	if spawn_queue == 0 and alive == 0 and wave_active:
 		wave_active = false
 		wave_clear_timer = 2200.0
@@ -1703,6 +2010,8 @@ func _update_waves(delta: float) -> void:
 
 
 func _separate_from_player() -> void:
+	if horde != null:
+		return
 	var px: float = player.position.x
 	var pw: float = player.w
 	for z in zombies:
@@ -1716,6 +2025,8 @@ func _separate_from_player() -> void:
 
 
 func _separate_zombies() -> void:
+	if horde != null:
+		return
 	var live: Array = []
 	for z in zombies:
 		if is_instance_valid(z) and not z.dead:
@@ -1727,11 +2038,15 @@ func _separate_zombies() -> void:
 			var b: Node = live[j]
 			var dx: float = b.position.x - a.position.x
 			var min_d: float = (a.w + b.w) * 0.78
-			if absf(dx) < min_d and absf(b.position.y - a.position.y) < 34.0:
+			if absf(dx) < min_d and absf(b.position.y - a.position.y) < 44.0:
 				var push: float = (min_d - absf(dx)) * 0.5
 				var dir: float = 1.0 if dx >= 0.0 else -1.0
-				a.position.x -= dir * push * 0.6
-				b.position.x += dir * push * 0.6
+				if absf(dx) < 0.6:
+					# exactly stacked: without a tie-break both keep the same side
+					# and the pair stays glued together forever
+					dir = 1.0 if a.get_instance_id() < b.get_instance_id() else -1.0
+				a.position.x -= dir * push * 0.92
+				b.position.x += dir * push * 0.92
 
 
 func _update_fx(delta: float) -> void:
@@ -1842,9 +2157,12 @@ func _update_hud() -> void:
 	hud.update_hud(player)
 	hud.wave_text.text = str(wave)
 	var alive := 0
-	for z in zombies:
-		if is_instance_valid(z) and not z.dead:
-			alive += 1
+	if horde != null:
+		alive = horde.alive_count()
+	else:
+		for z in zombies:
+			if is_instance_valid(z) and not z.dead:
+				alive += 1
 	hud.alive_text.text = str(alive)
 	hud.kills_text.text = str(kills)
 	hud.weapon_text.text = w.name
@@ -1859,6 +2177,7 @@ func _update_hud() -> void:
 	if w.id == "flamethrower":
 		hud.ammo_text.text = "%d" % int(mags[w.id])
 	hud.grenade_text.text = "x%d" % grenades
+	hud.set_wire(wire_charges)
 	var reloading: bool = reload_timer > 0.0 and reload_weapon == w.id
 	hud.reload_bg.visible = reloading
 	hud.reload_fill.visible = reloading
@@ -1912,6 +2231,8 @@ func _input(event: InputEvent) -> void:
 			KEY_R:
 				if state == "playing":
 					start_reload(current_weapon())
+			KEY_B:
+				throw_wire()
 			KEY_G:
 				pass
 			KEY_1, KEY_2, KEY_3, KEY_4, KEY_5, KEY_6:
@@ -1957,12 +2278,14 @@ func _push_state() -> void:
 	for z in zombies:
 		if is_instance_valid(z) and not z.dead:
 			alive += 1
+	if horde != null:
+		alive = horde.alive_count()
 	var data := {
 		"state": state, "wave": wave, "waveTotal": wave_total, "kills": kills,
 		"hp": round(player.hp * 10.0) / 10.0, "zombies": alive,
 		"fps": Engine.get_frames_per_second(), "weapon": current_weapon().name,
 		"ammo": int(mags.get(current_weapon().id, 0)), "grenades": grenades,
-		"engine": "godot", "version": "0.2.0",
+		"engine": "godot", "version": "0.3.0",
 		"gibs": gibs.size(), "decals": decals.size(), "corpses": corpses.size(),
 		"projectiles": projectiles.size(), "particles": particles.size(),
 		"target": _nearest_target_viewport(),
