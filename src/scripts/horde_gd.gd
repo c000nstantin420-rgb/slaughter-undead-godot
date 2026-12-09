@@ -32,7 +32,7 @@ const ZCOL := [
 # Each unordered pair is visited once: the own cell plus the four neighbours that
 # come later in the dictionary order (right, below, below-right, below-left).
 const PAIR_OFFSETS := [Vector2i(0, 0), Vector2i(1, 0), Vector2i(0, 1), Vector2i(1, 1), Vector2i(-1, 1)]
-const SEPARATION_RADIUS := 13.0
+const SEPARATION_RADIUS := 15.5
 const SEPARATION_PUSH := 40.0
 const CELL := 20.0
 const BODY_HALF_W := 7.0
@@ -211,6 +211,13 @@ func facing_of(index: int) -> float:
 	if index < 0 or index >= _n:
 		return 1.0
 	return _facing[index]
+
+
+## Push a body back on hit: small, so separation does not fight it.
+func nudge(index: int, dx: float) -> void:
+	if index < 0 or index >= _n:
+		return
+	_xs[index] = clampf(_xs[index] + dx, 0.0, 40000.0)
 
 
 func is_alive(index: int) -> bool:

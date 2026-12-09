@@ -38,6 +38,9 @@ var actor_alpha: PackedFloat32Array = PackedFloat32Array()
 var actor_lost: Array[int] = []
 var player_actor: Node3D
 var gun_root: Node3D
+var muzzle_flash: MeshInstance3D
+var flash_mat: StandardMaterial3D
+var flash_time: PackedFloat32Array = PackedFloat32Array()
 var player_template: Node3D
 var debris: Array[Node3D] = []
 var blood_floor: MultiMeshInstance3D
@@ -261,7 +264,7 @@ func to_3d(x: float, y_feet: float, z: float) -> Vector3:
 
 func _decorate_player() -> void:
 	var gun_mat := StandardMaterial3D.new()
-	gun_mat.albedo_color = Color(0.16, 0.17, 0.21)
+	gun_mat.albedo_color = Color(0.60, 0.62, 0.68)
 	gun_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	gun_root = Node3D.new()
 	gun_root.position = Vector3(0.0, 20.0, 6.0)
@@ -283,6 +286,24 @@ func _decorate_player() -> void:
 	grip.position = Vector3(3.0, -5.0, 0.0)
 	grip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	parent.add_child(grip)
+
+	flash_mat = StandardMaterial3D.new()
+	flash_mat.albedo_color = Color(1.0, 0.96, 0.88)
+	flash_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+
+	var flash_mesh := QuadMesh.new()
+	flash_mesh.size = Vector2(24.0, 24.0)
+	muzzle_flash = MeshInstance3D.new()
+	muzzle_flash.mesh = flash_mesh
+	var flash_mat := StandardMaterial3D.new()
+	flash_mat.albedo_color = Color(1.0, 0.86, 0.42)
+	flash_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	flash_mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	flash_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	muzzle_flash.material_override = flash_mat
+	muzzle_flash.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	muzzle_flash.visible = false
+	add_child(muzzle_flash)
 
 	var outline := StandardMaterial3D.new()
 	outline.albedo_color = Color(0.93, 0.85, 0.66)
@@ -448,7 +469,21 @@ func sync(delta: float) -> void:
 		var facing: float = 1.0 if cos(float(player.aim_angle)) >= 0.0 else -1.0
 		player_actor.rotation.y = facing * char_yaw
 		if gun_root != null:
-			gun_root.rotation.y = (0.0 if facing >= 0.0 else PI) - player_actor.rotation.y
+			# the gun follows the real aim angle, not just left/right: the 2D angle
+			# maps to the view plane as (cos, -sin) because 2D y points down
+			var aim: float = float(player.aim_angle)
+			var base_yaw: float = 0.0 if facing >= 0.0 else PI
+			gun_root.rotation.y = base_yaw - player_actor.rotation.y
+			# facing left the barrel is Ry(PI) * +x, so the tilt axis is mirrored:
+			# phi = -aim when facing right, phi = aim + PI when facing left
+			gun_root.rotation.z = -aim if facing >= 0.0 else aim + PI
+		if muzzle_flash != null:
+			var firing: bool = float(main.muzzle) > 0.0 and String(main.state) == "playing"
+			muzzle_flash.visible = firing
+			if firing:
+				var tip: Vector3 = gun_root.global_transform * Vector3(19.0, 0.0, 0.0)
+				muzzle_flash.global_position = tip
+				muzzle_flash.scale = Vector3.ONE * (0.75 + randf() * 0.5)
 		_animate(player_actor, main.sim_time * 6.0 if player.vx != 0.0 else 0.0, 0.16)
 
 	var horde: Node = main.horde
@@ -465,12 +500,19 @@ func sync(delta: float) -> void:
 		actor_lost.append(0)
 		actor_alpha.append(1.0)
 		unique.append(0)
+		flash_time.append(0.0)
 
 	var i := 0
 	while i < count:
 		var actor: Node3D = actors[i]
 		var alive: bool = horde.is_alive(i)
 		if alive:
+			if actor.has_meta("gibbed"):
+				# the slot was a corpse before: reset pose and allow gibs again
+				actor.remove_meta("gibbed")
+				actor.scale = Vector3.ONE
+				actor.rotation.z = 0.0
+				actor_alpha[i] = 1.0
 			var zj := _z_jitter(i)
 			actor.position = to_3d(horde.x_of(i), horde.y_of(i) + 20.0, Z_ZOMBIE + zj)
 			_contact_blob(i, horde.x_of(i), Z_ZOMBIE + zj + 2.0, 24.0, 14.0, 0.9)
@@ -478,8 +520,16 @@ func sync(delta: float) -> void:
 			actor.rotation.y = horde.facing_of(i) * char_yaw
 			_apply_limbs(actor, horde.limb_mask(i), i)
 			_animate(actor, horde.phase_of(i), 0.28)
+			if i < flash_time.size() and flash_time[i] > 0.0:
+				flash_time[i] -= delta
+				_set_part_material(actor, flash_mat)
+			else:
+				_set_part_material(actor, _body_material(horde.variant_of(i)))
 		elif actor.visible:
 			# corpse: fall over, shrink, disappear
+			if not actor.has_meta("gibbed"):
+				actor.set_meta("gibbed", true)
+				_gib_burst(i)
 			actor.rotation.z = move_toward(actor.rotation.z, 1.45, delta * 4.0)
 			actor_alpha[i] = maxf(0.0, actor_alpha[i] - delta * 0.7)
 			actor.scale = Vector3.ONE * (0.85 + 0.15 * actor_alpha[i])
@@ -520,6 +570,34 @@ func _animate(actor: Node3D, phase: float, amount: float) -> void:
 		leg_r.rotation.x = swing * 0.8
 
 
+## Voxel chunks of the body flying off on death - the 3D half of the gore.
+func _gib_burst(index: int) -> void:
+	var variant: int = int(main.horde.variant_of(index)) % PALETTES.size()
+	var palette: Dictionary = PALETTES[variant]
+	var keys := ["head", "torso", "arms", "legs"]
+	var origin: Vector3 = actors[index].position
+	var i := 0
+	while i < 6:
+		var key: String = keys[randi() % keys.size()]
+		var col: Color = palette[key]
+		var size := 2.5 + randf() * 4.0
+		var mesh := BoxMesh.new()
+		mesh.size = Vector3(size, size, size)
+		var node := MeshInstance3D.new()
+		node.mesh = mesh
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = col.darkened(0.15)
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		node.material_override = mat
+		node.position = origin + Vector3(randf_range(-9.0, 9.0), randf_range(12.0, 32.0), randf_range(-2.0, 10.0))
+		add_child(node)
+		node.set_meta("vel", Vector3(randf_range(-110.0, 110.0), randf_range(55.0, 150.0), randf_range(-40.0, 40.0)))
+		node.set_meta("spin", Vector3(randf_range(-7.0, 7.0), randf_range(-7.0, 7.0), randf_range(-7.0, 7.0)))
+		node.set_meta("life", 2.4)
+		debris.append(node)
+		i += 1
+
+
 func _spawn_debris(source: Node3D) -> void:
 	var piece := MeshInstance3D.new()
 	piece.mesh = (source as MeshInstance3D).mesh
@@ -539,6 +617,11 @@ func hit_fx(index: int, at_2d: Vector2, amount: float) -> void:
 	var world := Vector3(at_2d.x, -at_2d.y, Z_ZOMBIE + 4.0)
 	blood_hit(world, amount)
 	carve_actor(index, world)
+	if index >= 0 and index < flash_time.size():
+		flash_time[index] = 0.07
+	if main.horde != null and main.horde.has_method("nudge"):
+		var dir: float = 1.0 if at_2d.x >= float(main.player.position.x) else -1.0
+		main.horde.nudge(index, dir * 5.0)
 
 
 ## Used by the perspective comparison: pitch, body yaw, projection.
@@ -584,6 +667,21 @@ func _make_unique(index: int, variant: int) -> void:
 	actors[index] = body
 	unique[index] = 1
 	unique_order.append(index)
+
+
+func _body_material(variant: int) -> Material:
+	var body: Node3D = templates[int(variant) % templates.size()]
+	return body.get("material")
+
+
+func _set_part_material(actor: Node3D, mat: Material) -> void:
+	if mat == null:
+		return
+	for child in actor.get_children():
+		if child is MeshInstance3D and child.name != "":
+			var mi := child as MeshInstance3D
+			if mi.material_override != mat:
+				mi.material_override = mat
 
 
 func _set_shadows(body: Node3D, enabled: bool) -> void:

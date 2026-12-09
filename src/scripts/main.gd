@@ -242,7 +242,9 @@ func _ready() -> void:
 		# the 2D gameplay keeps running, only the presentation moved to 3D
 		world.visible = false
 		blood_root.visible = false
-		fx_root.visible = false
+		# fx_root stays visible on purpose: tracers, muzzle smoke, impact sparks,
+		# gibs and blood particles are drawn at z=0, exactly where the 3D bodies are
+
 		zombies_root.visible = false
 		player.visible = false
 		if horde != null and horde.has_method("set_rendering"):
@@ -1094,19 +1096,20 @@ func blood_spray(pos: Vector2, dir: float, amount: float) -> void:
 		add_decal(pos.x + randf_range(-12, 12) + dir * randf_range(4, 26), GROUND_Y, 4.0 + randf() * 5.0, dir)
 
 
-func blood_burst(pos: Vector2, dir: float) -> void:
-	for i in 30:
+func blood_burst(pos: Vector2, dir: float, density: float = 1.0) -> void:
+	# density < 1 keeps a hit readable: full bursts cover the body in a red cloud
+	for i in int(30.0 * density):
 		var sp: float = randf_range(1.8, 7.0)
 		var up: float = randf_range(-7.0, -0.8)
 		blood_droplet(pos, dir * sp + randf_range(-2.6, 2.6), up,
 			randf_range(1.5, 3.4), randf_range(0.7, 1.4), i % 4 == 0)
-	for i in 6:
-		var mist := _particle(pos, Color(0.58, 0.03, 0.04, 0.17), randf_range(1.1, 2.0), randf_range(0.12, 0.2))
+	for i in int(6.0 * density):
+		var mist := _particle(pos, Color(0.58, 0.03, 0.04, 0.17), randf_range(0.7, 1.25) * (0.6 + 0.4 * density), randf_range(0.12, 0.2))
 		mist["node"].texture = blood_soft_tex
 		mist["vx"] = dir * randf_range(2.6, 6.0) + randf_range(-0.9, 0.9)
 		mist["vy"] = randf_range(-2.4, -0.2)
 		mist["gravity"] = -0.02
-	for i in 5:
+	for i in int(5.0 * density):
 		add_decal(pos.x + randf_range(-26, 26), GROUND_Y, 7.0 + randf() * 11.0, dir)
 	shake = maxf(shake, 3.2)
 
@@ -1648,8 +1651,10 @@ func update_projectiles(delta: float) -> void:
 		# tracer: one stretched sprite per round, kept a body-length behind it
 		if not p.has("trail") or not is_instance_valid(p.get("trail")):
 			var tr := Sprite2D.new()
-			tr.texture = blood_trail_tex
-			tr.modulate = Color(1.0, 0.88, 0.55, 0.45) if not p.get("grenade", false) else Color(0.85, 0.85, 0.85, 0.25)
+			# a solid bright streak reads at gameplay speed; the soft blood texture
+			# turned into an invisible smudge against the dark backdrop
+			tr.texture = white_tex
+			tr.modulate = Color(1.0, 0.93, 0.55, 0.95) if not p.get("grenade", false) else Color(0.85, 0.85, 0.85, 0.5)
 			tr.z_index = 6
 			fx_root.add_child(tr)
 			p["trail"] = tr
@@ -1657,9 +1662,10 @@ func update_projectiles(delta: float) -> void:
 		if is_instance_valid(trail):
 			var tv := Vector2(float(p.vx), float(p.vy))
 			if tv.length() > 0.001:
-				trail.position = p.pos - tv.normalized() * 5.0
+				var tw: float = maxf(1.0, float(trail.texture.get_width()))
+				trail.position = p.pos - tv.normalized() * 9.0
 				trail.rotation = tv.angle()
-				trail.scale = Vector2(clampf(tv.length() * 1.3, 4.0, 18.0) / 14.0, 1.0)
+				trail.scale = Vector2(clampf(tv.length() * 2.2, 18.0, 44.0) / tw, 2.2 / maxf(1.0, float(trail.texture.get_height())))
 		var budget: float = delta * 60.0
 		var guard := 0
 		while budget > 0.0005 and not dead and guard < 10:
@@ -1746,8 +1752,10 @@ func _update_projectiles_rust(delta: float) -> void:
 		var dead := false
 		if not p.has("trail") or not is_instance_valid(p.get("trail")):
 			var tr := Sprite2D.new()
-			tr.texture = blood_trail_tex
-			tr.modulate = Color(1.0, 0.88, 0.55, 0.45) if not p.get("grenade", false) else Color(0.85, 0.85, 0.85, 0.25)
+			# a solid bright streak reads at gameplay speed; the soft blood texture
+			# turned into an invisible smudge against the dark backdrop
+			tr.texture = white_tex
+			tr.modulate = Color(1.0, 0.93, 0.55, 0.95) if not p.get("grenade", false) else Color(0.85, 0.85, 0.85, 0.5)
 			tr.z_index = 6
 			fx_root.add_child(tr)
 			p["trail"] = tr
@@ -1755,9 +1763,10 @@ func _update_projectiles_rust(delta: float) -> void:
 		if is_instance_valid(trail):
 			var tv := Vector2(float(p.vx), float(p.vy))
 			if tv.length() > 0.001:
-				trail.position = p.pos - tv.normalized() * 5.0
+				var tw: float = maxf(1.0, float(trail.texture.get_width()))
+				trail.position = p.pos - tv.normalized() * 9.0
 				trail.rotation = tv.angle()
-				trail.scale = Vector2(clampf(tv.length() * 1.3, 4.0, 18.0) / 14.0, 1.0)
+				trail.scale = Vector2(clampf(tv.length() * 2.2, 18.0, 44.0) / tw, 2.2 / maxf(1.0, float(trail.texture.get_height())))
 		var budget: float = delta * 60.0
 		var guard := 0
 		while budget > 0.0005 and not dead and guard < 10:
@@ -1783,7 +1792,7 @@ func _update_projectiles_rust(delta: float) -> void:
 			var hit_index: int = horde.damage_segment(p.pos, to, 3.0, float(p.energy))
 			if hit_index >= 0:
 				var at: Vector2 = horde.last_hit()
-				blood_burst(at, 0.22)
+				blood_burst(at, 0.22, 0.45)
 				if voxel_view != null:
 					voxel_view.hit_fx(hit_index, at, 1.0)
 				player_hitstop(1)
@@ -1967,7 +1976,7 @@ func _process(delta: float) -> void:
 			kills += 1
 			hitstop = maxf(hitstop, 55.0)
 			shake = maxf(shake, 3.0)
-			blood_burst(death_pos + Vector2(0, -8), 0.4)
+			blood_burst(death_pos + Vector2(0, -8), 0.4, 0.9)
 			if voxel_view != null:
 				voxel_view.pool_from_2d(death_pos)
 			spawn_money(death_pos)
@@ -2285,7 +2294,7 @@ func _push_state() -> void:
 		"hp": round(player.hp * 10.0) / 10.0, "zombies": alive,
 		"fps": Engine.get_frames_per_second(), "weapon": current_weapon().name,
 		"ammo": int(mags.get(current_weapon().id, 0)), "grenades": grenades,
-		"engine": "godot", "version": "0.3.0",
+		"engine": "godot", "version": "0.3.1",
 		"gibs": gibs.size(), "decals": decals.size(), "corpses": corpses.size(),
 		"projectiles": projectiles.size(), "particles": particles.size(),
 		"target": _nearest_target_viewport(),
