@@ -52,7 +52,7 @@ func _ready() -> void:
 
 	hint = _left_label(menu_root, "WASD / LEFT STICK   ·   MOUSE / RIGHT STICK   ·   1-6 WEAPONS", 11, Color(0.55, 0.50, 0.50), 66, 416)
 	_left_label(menu_root, "B BARBED WIRE   ·   G GRENADE   ·   R RELOAD   ·   ESC PAUSE", 11, Color(0.45, 0.42, 0.42), 66, 436)
-	_left_label(menu_root, "v0.3.1", 11, Color(0.40, 0.36, 0.36), 690, 466)
+	_left_label(menu_root, "v0.3.2", 11, Color(0.40, 0.36, 0.36), 690, 466)
 
 	sound_btn = Button.new()
 	sound_btn.text = "SOUND: ON"

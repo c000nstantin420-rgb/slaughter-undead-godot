@@ -1098,13 +1098,13 @@ func blood_spray(pos: Vector2, dir: float, amount: float) -> void:
 
 func blood_burst(pos: Vector2, dir: float, density: float = 1.0) -> void:
 	# density < 1 keeps a hit readable: full bursts cover the body in a red cloud
-	for i in int(30.0 * density):
+	for i in int(24.0 * density):
 		var sp: float = randf_range(1.8, 7.0)
 		var up: float = randf_range(-7.0, -0.8)
 		blood_droplet(pos, dir * sp + randf_range(-2.6, 2.6), up,
 			randf_range(1.5, 3.4), randf_range(0.7, 1.4), i % 4 == 0)
 	for i in int(6.0 * density):
-		var mist := _particle(pos, Color(0.58, 0.03, 0.04, 0.17), randf_range(0.7, 1.25) * (0.6 + 0.4 * density), randf_range(0.12, 0.2))
+		var mist := _particle(pos, Color(0.58, 0.03, 0.04, 0.13), randf_range(0.55, 0.95) * (0.6 + 0.4 * density), randf_range(0.1, 0.16))
 		mist["node"].texture = blood_soft_tex
 		mist["vx"] = dir * randf_range(2.6, 6.0) + randf_range(-0.9, 0.9)
 		mist["vy"] = randf_range(-2.4, -0.2)
@@ -2002,6 +2002,8 @@ func _update_waves(delta: float) -> void:
 	var alive := 0
 	if horde != null:
 		alive = horde.alive_count()
+		if voxel_view != null:
+			alive = voxel_view.visible_bodies()
 	else:
 		for z in zombies:
 			if is_instance_valid(z) and not z.dead:
@@ -2289,12 +2291,14 @@ func _push_state() -> void:
 			alive += 1
 	if horde != null:
 		alive = horde.alive_count()
+		if voxel_view != null:
+			alive = voxel_view.visible_bodies()
 	var data := {
 		"state": state, "wave": wave, "waveTotal": wave_total, "kills": kills,
 		"hp": round(player.hp * 10.0) / 10.0, "zombies": alive,
 		"fps": Engine.get_frames_per_second(), "weapon": current_weapon().name,
 		"ammo": int(mags.get(current_weapon().id, 0)), "grenades": grenades,
-		"engine": "godot", "version": "0.3.1",
+		"engine": "godot", "version": "0.3.2",
 		"gibs": gibs.size(), "decals": decals.size(), "corpses": corpses.size(),
 		"projectiles": projectiles.size(), "particles": particles.size(),
 		"target": _nearest_target_viewport(),

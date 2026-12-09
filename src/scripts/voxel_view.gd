@@ -18,8 +18,8 @@ var fov_deg := 26.0
 var cam_dist := 260.0
 const Z_PLAYER := 4.0
 const Z_ZOMBIE := 0.0
-const Z_LEVEL := -18.0
-const Z_BACK := -60.0
+const Z_LEVEL := -46.0
+const Z_BACK := -88.0
 
 const PALETTES := [
 	{"head": Color(0.45, 0.72, 0.42), "torso": Color(0.29, 0.48, 0.29), "arms": Color(0.47, 0.75, 0.47), "legs": Color(0.23, 0.35, 0.23)},
@@ -40,6 +40,8 @@ var player_actor: Node3D
 var gun_root: Node3D
 var muzzle_flash: MeshInstance3D
 var flash_mat: StandardMaterial3D
+var soft_tex: ImageTexture
+const DEBRIS_CAP := 64
 var flash_time: PackedFloat32Array = PackedFloat32Array()
 var player_template: Node3D
 var debris: Array[Node3D] = []
@@ -288,8 +290,11 @@ func _decorate_player() -> void:
 	parent.add_child(grip)
 
 	flash_mat = StandardMaterial3D.new()
-	flash_mat.albedo_color = Color(1.0, 0.96, 0.88)
+	flash_mat.albedo_color = Color(1.0, 0.88, 0.45)
 	flash_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	flash_mat.albedo_texture = soft_tex
+	flash_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	flash_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 
 	var flash_mesh := QuadMesh.new()
 	flash_mesh.size = Vector2(24.0, 24.0)
@@ -335,6 +340,7 @@ func _setup_contact() -> void:
 			px += 1
 		py += 1
 	var tex := ImageTexture.create_from_image(img)
+	soft_tex = tex
 
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
@@ -530,8 +536,10 @@ func sync(delta: float) -> void:
 			if not actor.has_meta("gibbed"):
 				actor.set_meta("gibbed", true)
 				_gib_burst(i)
+				# a body that died while losing a limb still has to lose it
+				_apply_limbs(actor, horde.limb_mask(i), i)
 			actor.rotation.z = move_toward(actor.rotation.z, 1.45, delta * 4.0)
-			actor_alpha[i] = maxf(0.0, actor_alpha[i] - delta * 0.7)
+			actor_alpha[i] = maxf(0.0, actor_alpha[i] - delta * 1.6)
 			actor.scale = Vector3.ONE * (0.85 + 0.15 * actor_alpha[i])
 			if actor_alpha[i] <= 0.0:
 				actor.visible = false
@@ -549,6 +557,10 @@ func _apply_limbs(actor: Node3D, mask: int, index: int) -> void:
 			var attached: bool = (mask & (1 << limb)) != 0
 			if node.visible and not attached:
 				actor_lost[index] |= 1 << limb
+				var variant: int = 0
+				if main.horde != null:
+					variant = int(main.horde.variant_of(index))
+				_shatter_limb(node, variant, String(names[limb]))
 				_spawn_debris(node)
 			node.visible = attached
 		limb += 1
@@ -571,6 +583,16 @@ func _animate(actor: Node3D, phase: float, amount: float) -> void:
 
 
 ## Voxel chunks of the body flying off on death - the 3D half of the gore.
+## Debris is capped: 90 chunks cost 90 draw calls and drop the software renderer
+## to single digits on its own.
+func _add_debris(node: Node3D) -> void:
+	debris.append(node)
+	while debris.size() > DEBRIS_CAP:
+		var old: Node3D = debris.pop_front()
+		if is_instance_valid(old):
+			old.queue_free()
+
+
 func _gib_burst(index: int) -> void:
 	var variant: int = int(main.horde.variant_of(index)) % PALETTES.size()
 	var palette: Dictionary = PALETTES[variant]
@@ -594,7 +616,39 @@ func _gib_burst(index: int) -> void:
 		node.set_meta("vel", Vector3(randf_range(-110.0, 110.0), randf_range(55.0, 150.0), randf_range(-40.0, 40.0)))
 		node.set_meta("spin", Vector3(randf_range(-7.0, 7.0), randf_range(-7.0, 7.0), randf_range(-7.0, 7.0)))
 		node.set_meta("life", 2.4)
-		debris.append(node)
+		_add_debris(node)
+		i += 1
+
+
+## Chunks of a limb that just came off: the 3D half of dismemberment.
+func _shatter_limb(source: Node3D, variant: int, part_name: String) -> void:
+	var palette: Dictionary = PALETTES[variant % PALETTES.size()]
+	var key := "head"
+	if part_name.begins_with("arm"):
+		key = "arms"
+	elif part_name.begins_with("leg"):
+		key = "legs"
+	elif part_name == "torso":
+		key = "torso"
+	var col: Color = palette[key]
+	var origin: Vector3 = (source as Node3D).global_position
+	var i := 0
+	while i < 3:
+		var size := 2.0 + randf() * 3.0
+		var mesh := BoxMesh.new()
+		mesh.size = Vector3(size, size * 1.6, size)
+		var node := MeshInstance3D.new()
+		node.mesh = mesh
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = col.darkened(0.2 + randf() * 0.2)
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		node.material_override = mat
+		node.position = origin + Vector3(randf_range(-4.0, 4.0), randf_range(-6.0, 6.0), randf_range(-3.0, 5.0))
+		add_child(node)
+		node.set_meta("vel", Vector3(randf_range(-120.0, 120.0), randf_range(40.0, 140.0), randf_range(-30.0, 30.0)))
+		node.set_meta("spin", Vector3(randf_range(-9.0, 9.0), randf_range(-9.0, 9.0), randf_range(-9.0, 9.0)))
+		node.set_meta("life", 2.0)
+		_add_debris(node)
 		i += 1
 
 
@@ -619,9 +673,47 @@ func hit_fx(index: int, at_2d: Vector2, amount: float) -> void:
 	carve_actor(index, world)
 	if index >= 0 and index < flash_time.size():
 		flash_time[index] = 0.07
+	# small pieces fly out of every hit, so shooting looks like it is breaking
+	# the body instead of only painting the floor
+	var variant: int = 0
+	if main.horde != null:
+		variant = int(main.horde.variant_of(index))
+	var palette: Dictionary = PALETTES[variant % PALETTES.size()]
+	var i := 0
+	while i < 2:
+		var size := 1.6 + randf() * 2.2
+		var mesh := BoxMesh.new()
+		mesh.size = Vector3(size, size, size)
+		var node := MeshInstance3D.new()
+		node.mesh = mesh
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = (palette["torso"] as Color).darkened(0.25)
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		node.material_override = mat
+		node.position = world + Vector3(randf_range(-4.0, 4.0), randf_range(-4.0, 4.0), 0.0)
+		add_child(node)
+		node.set_meta("vel", Vector3(randf_range(-90.0, 90.0), randf_range(30.0, 120.0), randf_range(-20.0, 20.0)))
+		node.set_meta("spin", Vector3(randf_range(-8.0, 8.0), randf_range(-8.0, 8.0), randf_range(-8.0, 8.0)))
+		node.set_meta("life", 1.6)
+		_add_debris(node)
+		i += 1
 	if main.horde != null and main.horde.has_method("nudge"):
 		var dir: float = 1.0 if at_2d.x >= float(main.player.position.x) else -1.0
-		main.horde.nudge(index, dir * 5.0)
+		main.horde.nudge(index, dir * 1.2)
+
+
+## Bodies the player can actually see: alive plus corpses still fading.
+func visible_bodies() -> int:
+	var total := 0
+	var horde: Node = main.horde
+	if horde != null:
+		total = horde.alive_count()
+	var i := 0
+	while i < actors.size():
+		if actor_alpha[i] > 0.05 and actors[i].visible and (horde == null or not horde.is_alive(i)):
+			total += 1
+		i += 1
+	return total
 
 
 ## Used by the perspective comparison: pitch, body yaw, projection.
@@ -654,8 +746,18 @@ func carve_actor(index: int, world_point: Vector3) -> void:
 
 func _make_unique(index: int, variant: int) -> void:
 	if unique_order.size() >= CARVE_BUDGET:
-		var old_index: int = unique_order.pop_front()
-		_restore_plain(old_index)
+		# recycle a dead body's slot first: replacing a live carved zombie with a
+		# fresh mesh healed it and looked like a pop
+		var pick := -1
+		for candidate in unique_order:
+			if main.horde != null and not main.horde.is_alive(candidate):
+				pick = candidate
+				break
+		if pick >= 0:
+			unique_order.erase(pick)
+		else:
+			pick = unique_order.pop_front()
+		_restore_plain(pick)
 	var body := VoxelBodyScript.new()
 	body.clone_from(templates[variant])
 	_set_shadows(body, false)
